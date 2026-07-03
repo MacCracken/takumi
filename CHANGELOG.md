@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-07-03 — cache-contract output filename + cyrius 6.3.38
+
+### Changed
+- **Toolchain: migrated to cyrius 6.3.38** (`cyrius.cyml` pin; `cyrius lib sync
+  --full` re-vendored the committed `lib/` stdlib snapshot, which now includes
+  bayan 1.0.4 — so takumi's own TOML parser gains `"""` multi-line support,
+  matching the folded stdlib). Suite green: 892/0.
+- **`build --execute` output filename now matches ark's cache contract.** A
+  produced package is written to `<out>/<sanitize(name)>-<sanitize(version)>.ark`
+  (was `<out>/<name>.ark`, versionless). ark's consumer path
+  (`ark_marketplace_cache_path`) computes `<cache>/<name>-<version>.ark` with
+  both fields sanitized (keep `[A-Za-z0-9-_]`, everything else — notably `.` —
+  mapped to `_`), so a takumi-built `.ark` now lands where `ark install <name>`
+  looks for it (e.g. `curl` `8.20.0` → `curl-8_20_0.ark`). This closes the
+  producer→consumer filename gap in the sovereign install-by-name chain. New
+  `_sanitize_fname` helper replicates ark's `sanitize_filename` byte-for-byte;
+  covered by `cli: _sanitize_fname` / `cli: _ark_out_path` unit tests plus the
+  `cli commands: fixtures` build round-trip (892 assertions, 0 failed).
+
 ## [1.0.2] — 2026-07-03 — cyrius 6.3.35 toolchain migration
 
 ### Changed

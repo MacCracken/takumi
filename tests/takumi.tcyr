@@ -2016,6 +2016,25 @@ fn main() {
     sys_unlink("/tmp/takumi-ark-sym.ark");
 
     # ===================================================================
+    # src/cli.cyr — .ark output filename must match ark's cache contract
+    # (ark_marketplace_cache_path: <sanitize(name)>-<sanitize(version)>.ark).
+    # ===================================================================
+    # _sanitize_fname / _ark_out_path return cstrs; wrap in str_from for str_eq_cstr.
+    test_group("cli: _sanitize_fname");
+    assert(str_eq_cstr(str_from(_sanitize_fname("curl")), "curl"), "alnum passes through");
+    assert(str_eq_cstr(str_from(_sanitize_fname("8.20.0")), "8_20_0"), "dots -> underscore");
+    assert(str_eq_cstr(str_from(_sanitize_fname("lib_foo-2")), "lib_foo-2"), "dash + underscore kept");
+    assert(str_eq_cstr(str_from(_sanitize_fname("a b/c.d")), "a_b_c_d"), "space + slash + dot -> underscore");
+    assert(str_eq_cstr(str_from(_sanitize_fname("")), ""), "empty -> empty");
+
+    test_group("cli: _ark_out_path");
+    assert(str_eq_cstr(str_from(_ark_out_path("/out", "curl", "8.20.0")), "/out/curl-8_20_0.ark"),
+        "name + dotted version -> cache filename");
+    assert(str_eq_cstr(str_from(_ark_out_path("/cache", "my.pkg", "1.0.0")), "/cache/my_pkg-1_0_0.ark"),
+        "dotted name + version both sanitized");
+    assert(str_eq_cstr(str_from(_ark_out_path("/d", "z", "0")), "/d/z-0.ark"), "minimal name/version");
+
+    # ===================================================================
     # src/source.cyr — tar/tar.gz extraction + path-traversal guards.
     # ===================================================================
     test_group("source: _parse_octal");
@@ -2737,13 +2756,15 @@ fn main() {
     # a valid key produces a signed package.
     exec_vec(rmlb);
     assert_eq(cmd_build(loc_dir, 1, 0, 0, goodk), 0, "build --execute with signing key -> 0");
-    var sapk2 = ark_read("/tmp/takumi-build/out/metapkg.ark", 1048576);
+    # Output lands at <name>-<sanitize(version)>.ark (metapkg 1.0.0 -> metapkg-1_0_0.ark),
+    # matching ark's cache contract; reading it back also proves the filename.
+    var sapk2 = ark_read("/tmp/takumi-build/out/metapkg-1_0_0.ark", 1048576);
     assert(sapk2 != 0, "signed package reads + verifies");
     assert(apk_signature(sapk2) != 0, "package is SIGNED (has a signature)");
     # without a key, the package is unsigned.
     exec_vec(rmlb);
     assert_eq(cmd_build(loc_dir, 1, 0, 0, 0), 0, "build --execute no key -> 0");
-    var uapk2 = ark_read("/tmp/takumi-build/out/metapkg.ark", 1048576);
+    var uapk2 = ark_read("/tmp/takumi-build/out/metapkg-1_0_0.ark", 1048576);
     assert_eq(apk_signature(uapk2), 0, "package without a key is unsigned");
     exec_vec(rmlb);
     sys_unlink(badk); sys_unlink(goodk);

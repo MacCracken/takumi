@@ -23,7 +23,7 @@
 
 # Single source of the CLI version string. Keep in sync with VERSION,
 # cyrius.cyml, and the src/package.cyr builder stamp.
-fn takumi_version() { return "1.0.2"; }
+fn takumi_version() { return "1.1.0"; }
 
 # --- small output helpers ---------------------------------------------
 
@@ -203,12 +203,39 @@ fn cmd_order(dir) {
 fn _cli_build_root() { return "/tmp/takumi-build"; }
 fn _cli_build_out() { return "/tmp/takumi-build/out"; }
 
-# out_dir + "/" + name + ".ark"
-fn _ark_out_path(out_dir, name) {
+# Filename sanitizer matching ark's `sanitize_filename` (mela): keep
+# [A-Za-z0-9-_], map everything else (notably '.') to '_'. ark's consumer path
+# `ark_marketplace_cache_path` sanitizes BOTH name and version, so a built .ark
+# must use the same form or ark's exec_native_step computes a cache path
+# (`<cache>/<name>-<version>.ark`) that never exists on disk. Returns a fresh cstr.
+fn _sanitize_fname(s) {
+    var n = strlen(s);
+    var buf = alloc(n + 1);
+    var i = 0;
+    while (i < n) {
+        var c = load8(s + i) & 0xFF;
+        var keep = 0;
+        if (c >= 65) { if (c <= 90) { keep = 1; } }     # A-Z
+        if (c >= 97) { if (c <= 122) { keep = 1; } }    # a-z
+        if (c >= 48) { if (c <= 57) { keep = 1; } }     # 0-9
+        if (c == 45) { keep = 1; }                      # -
+        if (c == 95) { keep = 1; }                      # _
+        if (keep == 1) { store8(buf + i, c); } else { store8(buf + i, 95); }
+        i = i + 1;
+    }
+    store8(buf + n, 0);
+    return buf;
+}
+
+# out_dir + "/" + sanitize(name) + "-" + sanitize(version) + ".ark" — matches
+# ark's cache filename so a resolved <name>@<version> finds the built artifact.
+fn _ark_out_path(out_dir, name, version) {
     var sb = str_builder_new();
     str_builder_add_cstr(sb, out_dir);
     str_builder_add_cstr(sb, "/");
-    str_builder_add_cstr(sb, name);
+    str_builder_add_cstr(sb, _sanitize_fname(name));
+    str_builder_add_cstr(sb, "-");
+    str_builder_add_cstr(sb, _sanitize_fname(version));
     str_builder_add_cstr(sb, ".ark");
     return str_cstr(str_builder_build(sb));
 }
@@ -275,7 +302,7 @@ fn _cli_build_one(r, name, patch_dir, out_dir, cfg, seed) {
     }
     var entries = create_file_list(bcx_package_dir(ctx));
     var man = create_ark_manifest(r, entries, "x86_64", resolve_build_epoch(clock_epoch_secs()));
-    var apath = _ark_out_path(out_dir, name);
+    var apath = _ark_out_path(out_dir, name, man_version(man));
     if (ark_write(man, entries, bcx_package_dir(ctx), apath, seed) != 0) {
         _cli_say2("build: packaging failed: ", name);
         return 1;
