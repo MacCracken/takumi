@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   covered by `cli: _sanitize_fname` / `cli: _ark_out_path` unit tests plus the
   `cli commands: fixtures` build round-trip (892 assertions, 0 failed).
 
+### Fixed
+- **`scripts/integration.sh` now finds produced packages by the new
+  `<name>-<version>.ark` name.** The end-to-end harness hardcoded the old
+  `<name>.ark` paths, so after the filename change above all six
+  artifact-existence checks failed (local build, loopback fetch, patch, PAX
+  long-path, GNU long-name, reproducible build) even though every
+  `build --execute` exited 0. Replaced the hardcoded paths with an `arkpath`
+  helper that globs `<name>-*.ark` (version-agnostic, so it won't re-break on a
+  fixture version bump). Harness green again: `integration: PASS`.
+
 ## [1.0.2] — 2026-07-03 — cyrius 6.3.35 toolchain migration
 
 ### Changed

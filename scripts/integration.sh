@@ -28,6 +28,12 @@ check() { # <description> <expected-exit> <actual-exit>
   fi
 }
 
+# Path of the single .ark a build produced for <pkg>. takumi names artifacts
+# <name>-<sanitized-version>.ark (ark's cache contract — '.' and other non
+# [A-Za-z0-9-_] chars map to '_'), so match by name prefix rather than
+# hardcoding each fixture's version. A fresh out/ dir holds one .ark per build.
+arkpath() { ls /tmp/takumi-build/out/"$1"-*.ark 2>/dev/null | head -1; }
+
 echo "== build =="
 mkdir -p build
 CYRIUS_NO_WARN_SHADOW_LIB=1 CYRIUS_NO_WARN_PIN_DRIFT=1 \
@@ -57,7 +63,7 @@ rm -rf /tmp/takumi-build /tmp/takumi-it-local
 mkdir -p /tmp/takumi-it-local
 cp "$FIXTURES/libgbm.cyml" /tmp/takumi-it-local/    # local meta-package, no source
 "$BIN" build /tmp/takumi-it-local --execute >/dev/null 2>&1; check "build --execute (local)" 0 $?
-if [ -f /tmp/takumi-build/out/libgbm.ark ]; then
+if [ -n "$(arkpath libgbm)" ]; then
   echo "  ok   local package produced libgbm.ark"
 else
   echo "  FAIL no .ark produced for the local package"
@@ -87,7 +93,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
   ( cd "$SRV" && python3 -m http.server 8097 >/dev/null 2>&1 & echo $! > /tmp/takumi-it-srv.pid )
   sleep 1
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (loopback fetch)" 0 $?
-  if [ -f /tmp/takumi-build/out/demo.ark ] && [ -f /tmp/takumi-build/demo/pkg/usr/share/demo-README ]; then
+  if [ -n "$(arkpath demo)" ] && [ -f /tmp/takumi-build/demo/pkg/usr/share/demo-README ]; then
     echo "  ok   fetched, verified, extracted, built, packaged demo.ark"
   else
     echo "  FAIL loopback build did not produce the expected artifacts"
@@ -127,7 +133,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 && comma
   ( cd "$SRV" && python3 -m http.server 8099 >/dev/null 2>&1 & echo $! > /tmp/takumi-it-psrv.pid )
   sleep 1
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (patch applied)" 0 $?
-  if [ -f /tmp/takumi-build/out/demo.ark ] && grep -q patched /tmp/takumi-build/demo/pkg/etc/demo.conf 2>/dev/null; then
+  if [ -n "$(arkpath demo)" ] && grep -q patched /tmp/takumi-build/demo/pkg/etc/demo.conf 2>/dev/null; then
     echo "  ok   patch applied to the extracted source, build saw the change"
   else
     echo "  FAIL patch was not applied end to end"
@@ -166,7 +172,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
   ( cd "$SRV" && python3 -m http.server 8101 >/dev/null 2>&1 & echo $! > /tmp/takumi-it-xsrv.pid )
   sleep 1
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (PAX long path)" 0 $?
-  if [ -f /tmp/takumi-build/out/demo.ark ] && grep -q pax-long-path-payload /tmp/takumi-build/demo/pkg/etc/pax.txt 2>/dev/null; then
+  if [ -n "$(arkpath demo)" ] && grep -q pax-long-path-payload /tmp/takumi-build/demo/pkg/etc/pax.txt 2>/dev/null; then
     echo "  ok   PAX 'x'/'g' headers parsed, long path reconstructed end to end"
   else
     echo "  FAIL PAX long path was not reconstructed"
@@ -201,7 +207,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
   ( cd "$SRV" && python3 -m http.server 8103 >/dev/null 2>&1 & echo $! > /tmp/takumi-it-gsrv.pid )
   sleep 1
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (GNU long name)" 0 $?
-  if [ -f /tmp/takumi-build/out/demo.ark ] && grep -q gnu-long-name-payload /tmp/takumi-build/demo/pkg/etc/gnu.txt 2>/dev/null; then
+  if [ -n "$(arkpath demo)" ] && grep -q gnu-long-name-payload /tmp/takumi-build/demo/pkg/etc/gnu.txt 2>/dev/null; then
     echo "  ok   GNU 'L' long-name header parsed, long path reconstructed end to end"
   else
     echo "  FAIL GNU long name was not reconstructed"
@@ -334,10 +340,10 @@ rm -rf "$RREC" /tmp/takumi-build /tmp/takumi-it-repro-a.ark /tmp/takumi-it-repro
   echo '[build]'; echo 'install = "mkdir -p $PKG/usr/share && printf payload > $PKG/usr/share/repro.txt"'
 } > "$RREC/repro.cyml"
 SOURCE_DATE_EPOCH=1700000000 "$BIN" build "$RREC" --execute >/dev/null 2>&1
-cp /tmp/takumi-build/out/repro.ark /tmp/takumi-it-repro-a.ark 2>/dev/null
+cp "$(arkpath repro)" /tmp/takumi-it-repro-a.ark 2>/dev/null
 rm -rf /tmp/takumi-build
 SOURCE_DATE_EPOCH=1700000000 "$BIN" build "$RREC" --execute >/dev/null 2>&1
-cp /tmp/takumi-build/out/repro.ark /tmp/takumi-it-repro-b.ark 2>/dev/null
+cp "$(arkpath repro)" /tmp/takumi-it-repro-b.ark 2>/dev/null
 if [ -f /tmp/takumi-it-repro-a.ark ] && cmp -s /tmp/takumi-it-repro-a.ark /tmp/takumi-it-repro-b.ark; then
   echo "  ok   two builds with fixed SOURCE_DATE_EPOCH -> byte-identical .ark"
 else
