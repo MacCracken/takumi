@@ -7,7 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-_No unreleased changes._
+## [1.0.2] — 2026-07-03 — cyrius 6.3.35 toolchain migration
+
+### Changed
+- **Toolchain: cyrius pin `6.2.20` → `6.3.35`** (current ecosystem toolchain, matching
+  nous 1.3.1 / ark 1.3.0 / agnova 0.4.0). Full suite green (884 passed) on 6.3.35, and
+  the real CLI binary is rebuilt from current source (the checked-in `build/takumi` had
+  gone stale — a stub printing "takumi ready" for every command).
+- **`sigil` dependency `3.8.0` → `3.9.9`** (`cyrius.cyml`; `cyrius.lock` regenerated).
+- **Re-vendored `lib/` from the 6.3.35 stdlib snapshot** (`cyrius lib sync --full`) —
+  notably sankoch `2.4.3` → `2.4.7`, which carries sankoch's bzip2 undersized-array fix
+  (`pos[6]→[48]` / `present[16]→[128]`). The stale committed `2.4.3` was the sole cause
+  of a `bzip2_compress` SIGSEGV in the extract-archive tests; `cyrius deps` alone does
+  not overwrite committed `lib/` files, so a full lib sync was required. No sankoch
+  change was needed — it fixed this at 2.4.4 and the stdlib already ships the fix.
+
+### Fixed
+- **Three waitpid var-bombs in `src/sandbox.cyr`.** The child wait-status buffers were
+  `var stbuf[1]` — 1 u64 slot (8 B) under the pre-6.3.13 heap-local model, but 1
+  **byte** on the stack since cyrius 6.3.13, so `sys_waitpid`'s 4-byte status write
+  (read back via `load32`) overran the frame. Sized to `var stbuf[8]`.
 
 ## [1.0.1] — 2026-06-30 — mkfixture: build symlink-bearing `.ark` fixtures
 

@@ -163,7 +163,7 @@ fn sandbox_net_available() {
         if (_sandbox_apply_netns() != 0) { sys_exit(1); }
         sys_exit(0);
     }
-    var stbuf[1];
+    var stbuf[8];   # 4-byte waitpid status; [1] under-allocs on the 6.3.13+ stack (var-bomb)
     sys_waitpid(pid, &stbuf, 0);
     var st = load32(&stbuf);
     if (WIFEXITED(st) == 1) { if (WEXITSTATUS(st) == 0) { return 1; } }
@@ -243,7 +243,7 @@ fn sandbox_fs_available() {
         if (_sandbox_apply_landlock("/tmp") != 0) { sys_exit(1); }
         sys_exit(0);
     }
-    var stbuf[1];
+    var stbuf[8];   # 4-byte waitpid status; [1] under-allocs on the 6.3.13+ stack (var-bomb)
     sys_waitpid(pid, &stbuf, 0);
     var st = load32(&stbuf);
     if (WIFEXITED(st) == 1) { if (WEXITSTATUS(st) == 0) { return 1; } }
@@ -337,7 +337,7 @@ fn exec_vec_sandboxed(args, cfg) {
         sys_exit(127);
     }
 
-    var stbuf[1];
+    var stbuf[8];   # 4-byte waitpid status; [1] under-allocs on the 6.3.13+ stack (var-bomb)
     var elapsed = 0;
     while (elapsed < timeout_ms) {
         var w = sys_waitpid(pid, &stbuf, WNOHANG);
