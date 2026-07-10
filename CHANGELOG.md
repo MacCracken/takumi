@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] — 2026-07-10 — source extraction on sankoch's shared tar cursor
+
 ### Changed
 - **Source extraction now uses sankoch's shared tar cursor** (`tar_open_auto` /
   `tar_next`). `extract_archive` kept its own ustar/v7 parser (checksum, PAX
