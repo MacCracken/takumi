@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Source extraction now uses sankoch's shared tar cursor** (`tar_open_auto` /
+  `tar_next`). `extract_archive` kept its own ustar/v7 parser (checksum, PAX
+  `x`/`g`, GNU `L`/`K`, path/symlink safety, gzip/xz/bzip2 dispatch); that
+  parser was lifted into sankoch 2.5.0 (`tar.cyr`) so takumi, agnova, and any
+  other consumer share one implementation. `src/source.cyr` drops ~440 lines of
+  duplicated parsing (≈660 → 219 lines): takumi now provides only the
+  filesystem sink, maps the cursor's error taxonomy back to its `SRC_ERR_*`
+  codes, and re-applies its stricter policy (reject **absolute** symlink targets
+  — the shared cursor leaves that to the consumer). Behavior is unchanged (all
+  extraction + guard tests green) and, as a bonus, **`.tar.zst` is now supported**
+  (the cursor sniffs + inflates it via sankoch's new zstd decoder).
+- **Toolchain: migrated to cyrius 6.4.43** (`cyrius.cyml` pin 6.3.38 → 6.4.43;
+  `cyrius lib sync --full` re-vendored the committed `lib/` snapshot, which now
+  carries sankoch 2.5.1 with `tar.cyr` + `zstd.cyr`). Full build + `takumi.tcyr`
+  suite pass under the new toolchain.
+
 ## [1.1.0] — 2026-07-03 — cache-contract output filename + cyrius 6.3.38
 
 ### Changed
