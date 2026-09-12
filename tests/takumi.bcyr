@@ -89,10 +89,10 @@ fn _bench_recipe() {
     vec_push(hardening, HF_FORTIFY);
     vec_push(hardening, HF_STACK_PROTECTOR);
     var pkg = pkg_new("bench-pkg", "1.0.0", "Benchmark package", "MIT",
-                      groups, 1, "x86_64");
+      groups, 1, "x86_64");
     var src = src_new("https://example.com/bench-1.0.0.tar.gz",
-                      "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
-                      vec_new());
+      "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
+      vec_new());
     var dep = dep_new(rt, bd);
     var bld = bld_new("./configure", "make", 0, "make install", 0, 0);
     var sec = sec_new(hardening, 0, 0);
@@ -411,10 +411,10 @@ fn bench_ark_write() {
     var entries = create_file_list("/tmp/takumi-bench-filelist");
     var pkg = pkg_new("benchpkg", "1.0.0", "bench fixture", "GPL-3.0-only", vec_new(), 1, "x86_64");
     var src = src_new("https://example.com/benchpkg-1.0.0.tar.gz",
-                      "2222222222222222222222222222222222222222222222222222222222222222",
-                      vec_new());
+      "2222222222222222222222222222222222222222222222222222222222222222",
+      vec_new());
     var recipe = recipe_new(pkg, src, dep_new(vec_new(), vec_new()),
-                            bld_new(0, "make", 0, "make install", 0, 0), sec_new(vec_new(), 0, 0));
+      bld_new(0, "make", 0, "make install", 0, 0), sec_new(vec_new(), 0, 0));
     var man = create_ark_manifest(recipe, entries, "x86_64", 1700000000);
     var seed = alloc(32);
     var s = 0;

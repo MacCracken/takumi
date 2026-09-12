@@ -23,7 +23,7 @@
 
 # Single source of the CLI version string. Keep in sync with VERSION,
 # cyrius.cyml, and the src/package.cyr builder stamp.
-fn takumi_version() { return "1.1.1"; }
+fn takumi_version() { return "1.1.2"; }
 
 # --- small output helpers ---------------------------------------------
 
@@ -183,12 +183,12 @@ fn cmd_order(dir) {
     var sys = tbs_new(dir, "", "");
     tbs_load_all_recipes(sys);
     var g = _graph_from_recipes(sys);
-    var res = resolve_build_order(load64(g), load64(g + 8));
-    if (is_ok(res) == 0) {
+    var res_t, res_v = resolve_build_order(load64(g), load64(g + 8));
+    if (is_ok(res_t) == 0) {
         println("order: dependency cycle detected");
         return 1;
     }
-    var order = result_unwrap(res);
+    var order = result_unwrap(res_t, res_v);
     var i = 0;
     while (i < vec_len(order)) {
         _putln(vec_get(order, i));
@@ -463,12 +463,12 @@ fn cmd_build(dir, execute, keep_going, require, key_path) {
     }
     if (bad == 1) { return 1; }
     var g = _graph_from_recipes(sys);
-    var res = resolve_build_order(load64(g), load64(g + 8));
-    if (is_ok(res) == 0) {
+    var res_t, res_v = resolve_build_order(load64(g), load64(g + 8));
+    if (is_ok(res_t) == 0) {
         println("build: dependency cycle detected");
         return 1;
     }
-    var order = result_unwrap(res);
+    var order = result_unwrap(res_t, res_v);
     println("build plan (in order):");
     i = 0;
     while (i < vec_len(order)) {

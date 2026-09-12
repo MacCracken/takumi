@@ -228,13 +228,13 @@ fn _parse_build(sections) {
     var pairs = _find_section(sections, "build");
     if (pairs == 0) { return bld_new(0, 0, 0, 0, 0, 0); }
     return bld_new(
-        _get_cstr(pairs, "configure"),
-        _get_cstr(pairs, "make"),
-        _get_cstr(pairs, "check"),
-        _get_cstr(pairs, "install"),
-        _get_cstr(pairs, "pre_build"),
-        _get_cstr(pairs, "post_install")
-    );
+      _get_cstr(pairs, "configure"),
+      _get_cstr(pairs, "make"),
+      _get_cstr(pairs, "check"),
+      _get_cstr(pairs, "install"),
+      _get_cstr(pairs, "pre_build"),
+      _get_cstr(pairs, "post_install")
+      );
 }
 
 fn _parse_security(sections) {

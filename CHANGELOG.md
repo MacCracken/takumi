@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-09-11
+
+### Changed
+
+- **Toolchain `6.4.43` → `6.6.2`.** Migrated to the `Result` value form:
+  2 first-party file(s) changed. Every surface re-verified — build, tests, and any
+  bench/fuzz/distlib target the repo ships.
+
+
 ## [1.1.1] — 2026-07-10 — source extraction on sankoch's shared tar cursor
 
 ### Changed

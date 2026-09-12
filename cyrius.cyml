@@ -4,7 +4,7 @@ version = "1.1.1"
 description = "takumi — package build system for AGNOS (.ark packages from CYML recipes)"
 license = "GPL-3.0-only"
 language = "cyrius"
-cyrius = "6.4.43"
+cyrius = "6.6.2"
 
 [build]
 entry = "src/main.cyr"

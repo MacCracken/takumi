@@ -55,8 +55,8 @@ fn _valid_pkg() {
 }
 fn _valid_src() {
     return src_new("https://example.com/hello.tar.gz",
-    "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
-    vec_new());
+      "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
+      vec_new());
 }
 fn _valid_dep() { return dep_new(vec_new(), vec_new()); }
 fn _valid_bld() { return bld_new(0, "make", 0, "make install", 0, 0); }
@@ -540,103 +540,98 @@ fn main() {
     assert_eq(cstr_vec_contains(vec_new(), "foo"), 0, "empty contains nothing");
 
     test_group("resolve_build_order: empty input");
-    var r0 = resolve_build_order(vec_new(), map_new());
-    assert_eq(is_ok(r0), 1, "empty ok");
-    assert_eq(vec_len(payload(r0)), 0, "empty result");
+    var r0_t, r0_v = resolve_build_order(vec_new(), map_new());
+    assert_eq(is_ok(r0_t), 1, "empty ok");
+    assert_eq(vec_len(r0_v), 0, "empty result");
 
     test_group("resolve_build_order: single package no deps");
-    var r1 = resolve_build_order(pkg_vec("solo", 0, 0, 0, 0, 0), map_new());
-    assert_eq(is_ok(r1), 1, "ok");
-    assert_eq(vec_len(payload(r1)), 1, "one emitted");
-    assert(streq(vec_get(payload(r1), 0), "solo"), "solo emitted");
+    var r1_t, r1_v = resolve_build_order(pkg_vec("solo", 0, 0, 0, 0, 0), map_new());
+    assert_eq(is_ok(r1_t), 1, "ok");
+    assert_eq(vec_len(r1_v), 1, "one emitted");
+    assert(streq(vec_get(r1_v, 0), "solo"), "solo emitted");
 
     test_group("resolve_build_order: two independent packages sort ascending");
-    var r2 = resolve_build_order(pkg_vec("b", "a", 0, 0, 0, 0), map_new());
-    assert_eq(is_ok(r2), 1, "ok");
-    var r2v = payload(r2);
-    assert_eq(vec_len(r2v), 2, "two emitted");
-    assert(streq(vec_get(r2v, 0), "a"), "a first");
-    assert(streq(vec_get(r2v, 1), "b"), "b second");
+    var r2_t, r2_v = resolve_build_order(pkg_vec("b", "a", 0, 0, 0, 0), map_new());
+    assert_eq(is_ok(r2_t), 1, "ok");
+    assert_eq(vec_len(r2_v), 2, "two emitted");
+    assert(streq(vec_get(r2_v, 0), "a"), "a first");
+    assert(streq(vec_get(r2_v, 1), "b"), "b second");
 
     test_group("resolve_build_order: A depends on B");
     var adj3 = map_new();
     set_deps(adj3, "A", "B", 0, 0);
-    var r3 = resolve_build_order(pkg_vec("A", "B", 0, 0, 0, 0), adj3);
-    assert_eq(is_ok(r3), 1, "ok");
-    var r3v = payload(r3);
-    assert_eq(vec_len(r3v), 2, "two emitted");
-    assert(streq(vec_get(r3v, 0), "B"), "B built first");
-    assert(streq(vec_get(r3v, 1), "A"), "A built after B");
+    var r3_t, r3_v = resolve_build_order(pkg_vec("A", "B", 0, 0, 0, 0), adj3);
+    assert_eq(is_ok(r3_t), 1, "ok");
+    assert_eq(vec_len(r3_v), 2, "two emitted");
+    assert(streq(vec_get(r3_v, 0), "B"), "B built first");
+    assert(streq(vec_get(r3_v, 1), "A"), "A built after B");
 
     test_group("resolve_build_order: chain A->B->C");
     var adj4 = map_new();
     set_deps(adj4, "A", "B", 0, 0);
     set_deps(adj4, "B", "C", 0, 0);
-    var r4 = resolve_build_order(pkg_vec("A", "B", "C", 0, 0, 0), adj4);
-    assert_eq(is_ok(r4), 1, "ok");
-    var r4v = payload(r4);
-    assert_eq(vec_len(r4v), 3, "three emitted");
-    assert(streq(vec_get(r4v, 0), "C"), "C first");
-    assert(streq(vec_get(r4v, 1), "B"), "B second");
-    assert(streq(vec_get(r4v, 2), "A"), "A last");
+    var r4_t, r4_v = resolve_build_order(pkg_vec("A", "B", "C", 0, 0, 0), adj4);
+    assert_eq(is_ok(r4_t), 1, "ok");
+    assert_eq(vec_len(r4_v), 3, "three emitted");
+    assert(streq(vec_get(r4_v, 0), "C"), "C first");
+    assert(streq(vec_get(r4_v, 1), "B"), "B second");
+    assert(streq(vec_get(r4_v, 2), "A"), "A last");
 
     test_group("resolve_build_order: fan-out A->B, A->C");
     var adj5 = map_new();
     set_deps(adj5, "A", "B", "C", 0);
-    var r5 = resolve_build_order(pkg_vec("A", "B", "C", 0, 0, 0), adj5);
-    assert_eq(is_ok(r5), 1, "ok");
-    var r5v = payload(r5);
-    assert_eq(vec_len(r5v), 3, "three emitted");
+    var r5_t, r5_v = resolve_build_order(pkg_vec("A", "B", "C", 0, 0, 0), adj5);
+    assert_eq(is_ok(r5_t), 1, "ok");
+    assert_eq(vec_len(r5_v), 3, "three emitted");
     # Deterministic: B before C (sorted), A last.
-    assert(streq(vec_get(r5v, 0), "B"), "B first (sorted)");
-    assert(streq(vec_get(r5v, 1), "C"), "C second (sorted)");
-    assert(streq(vec_get(r5v, 2), "A"), "A last");
+    assert(streq(vec_get(r5_v, 0), "B"), "B first (sorted)");
+    assert(streq(vec_get(r5_v, 1), "C"), "C second (sorted)");
+    assert(streq(vec_get(r5_v, 2), "A"), "A last");
 
     test_group("resolve_build_order: external deps filtered");
     var adj6 = map_new();
     set_deps(adj6, "A", "glibc", "zlib", 0);
     # glibc/zlib are not in the input set — their edges must be ignored.
-    var r6 = resolve_build_order(pkg_vec("A", 0, 0, 0, 0, 0), adj6);
-    assert_eq(is_ok(r6), 1, "ok");
-    assert(streq(vec_get(payload(r6), 0), "A"), "A emitted alone");
+    var r6_t, r6_v = resolve_build_order(pkg_vec("A", 0, 0, 0, 0, 0), adj6);
+    assert_eq(is_ok(r6_t), 1, "ok");
+    assert(streq(vec_get(r6_v, 0), "A"), "A emitted alone");
 
     test_group("resolve_build_order: diamond A->B,C; B->D; C->D");
     var adj7 = map_new();
     set_deps(adj7, "A", "B", "C", 0);
     set_deps(adj7, "B", "D", 0, 0);
     set_deps(adj7, "C", "D", 0, 0);
-    var r7 = resolve_build_order(pkg_vec("A", "B", "C", "D", 0, 0), adj7);
-    assert_eq(is_ok(r7), 1, "ok");
-    var r7v = payload(r7);
-    assert_eq(vec_len(r7v), 4, "four emitted");
-    assert(streq(vec_get(r7v, 0), "D"), "D first (deepest source)");
-    assert(streq(vec_get(r7v, 3), "A"), "A last (root consumer)");
+    var r7_t, r7_v = resolve_build_order(pkg_vec("A", "B", "C", "D", 0, 0), adj7);
+    assert_eq(is_ok(r7_t), 1, "ok");
+    assert_eq(vec_len(r7_v), 4, "four emitted");
+    assert(streq(vec_get(r7_v, 0), "D"), "D first (deepest source)");
+    assert(streq(vec_get(r7_v, 3), "A"), "A last (root consumer)");
     # B and C both depend only on D, so both become ready together.
     # Deterministic order is ascending: B then C.
-    assert(streq(vec_get(r7v, 1), "B"), "B second");
-    assert(streq(vec_get(r7v, 2), "C"), "C third");
+    assert(streq(vec_get(r7_v, 1), "B"), "B second");
+    assert(streq(vec_get(r7_v, 2), "C"), "C third");
 
     test_group("resolve_build_order: self-loop is a cycle");
     var adj8 = map_new();
     set_deps(adj8, "A", "A", 0, 0);
-    var r8 = resolve_build_order(pkg_vec("A", 0, 0, 0, 0, 0), adj8);
-    assert_eq(is_ok(r8), 0, "self-loop -> Err");
-    assert_eq(payload(r8), TOPO_ERR_CYCLE, "Err code is TOPO_ERR_CYCLE");
+    var r8_t, r8_v = resolve_build_order(pkg_vec("A", 0, 0, 0, 0, 0), adj8);
+    assert_eq(is_ok(r8_t), 0, "self-loop -> Err");
+    assert_eq(r8_v, TOPO_ERR_CYCLE, "Err code is TOPO_ERR_CYCLE");
 
     test_group("resolve_build_order: mutual cycle A<->B");
     var adj9 = map_new();
     set_deps(adj9, "A", "B", 0, 0);
     set_deps(adj9, "B", "A", 0, 0);
-    var r9 = resolve_build_order(pkg_vec("A", "B", 0, 0, 0, 0), adj9);
-    assert_eq(is_ok(r9), 0, "A<->B -> Err");
+    var r9_t, r9_v = resolve_build_order(pkg_vec("A", "B", 0, 0, 0, 0), adj9);
+    assert_eq(is_ok(r9_t), 0, "A<->B -> Err");
 
     test_group("resolve_build_order: 3-cycle A->B->C->A");
     var adj10 = map_new();
     set_deps(adj10, "A", "B", 0, 0);
     set_deps(adj10, "B", "C", 0, 0);
     set_deps(adj10, "C", "A", 0, 0);
-    var r10 = resolve_build_order(pkg_vec("A", "B", "C", 0, 0, 0), adj10);
-    assert_eq(is_ok(r10), 0, "3-cycle -> Err");
+    var r10_t, r10_v = resolve_build_order(pkg_vec("A", "B", "C", 0, 0, 0), adj10);
+    assert_eq(is_ok(r10_t), 0, "3-cycle -> Err");
 
     test_group("resolve_build_order: partial cycle still errors");
     # D is fine (leaf), A/B/C form a cycle; result must be Err.
@@ -644,8 +639,8 @@ fn main() {
     set_deps(adj11, "A", "B", 0, 0);
     set_deps(adj11, "B", "C", 0, 0);
     set_deps(adj11, "C", "A", 0, 0);
-    var r11 = resolve_build_order(pkg_vec("A", "B", "C", "D", 0, 0), adj11);
-    assert_eq(is_ok(r11), 0, "cycle among subset -> Err");
+    var r11_t, r11_v = resolve_build_order(pkg_vec("A", "B", "C", "D", 0, 0), adj11);
+    assert_eq(is_ok(r11_t), 0, "cycle among subset -> Err");
 
     test_group("resolve_build_order: determinism");
     # Two identical runs with identical inputs produce identical output.
@@ -653,8 +648,10 @@ fn main() {
     set_deps(adj12, "A", "B", "C", 0);
     set_deps(adj12, "B", "D", 0, 0);
     set_deps(adj12, "C", "D", 0, 0);
-    var order_a = payload(resolve_build_order(pkg_vec("A", "B", "C", "D", 0, 0), adj12));
-    var order_b = payload(resolve_build_order(pkg_vec("A", "B", "C", "D", 0, 0), adj12));
+    var oa_t, order_a = resolve_build_order(pkg_vec("A", "B", "C", "D", 0, 0), adj12);
+    var ob_t, order_b = resolve_build_order(pkg_vec("A", "B", "C", "D", 0, 0), adj12);
+    assert_eq(is_ok(oa_t), 1, "determinism run a resolves");
+    assert_eq(is_ok(ob_t), 1, "determinism run b resolves");
     assert_eq(vec_len(order_a), vec_len(order_b), "same length");
     assert(streq(vec_get(order_a, 0), vec_get(order_b, 0)), "index 0 matches");
     assert(streq(vec_get(order_a, 1), vec_get(order_b, 1)), "index 1 matches");
@@ -679,9 +676,9 @@ fn main() {
         }
         bi = bi + 1;
     }
-    var bigres = resolve_build_order(bigpkgs, bigadj);
-    assert_eq(is_ok(bigres), 1, "312-chain resolves (no false cycle)");
-    var bigord = payload(bigres);
+    var bigres_t, bigres_v = resolve_build_order(bigpkgs, bigadj);
+    assert_eq(is_ok(bigres_t), 1, "312-chain resolves (no false cycle)");
+    var bigord = bigres_v;
     assert_eq(vec_len(bigord), BIGN, "all 312 packages emitted");
     var ok_seq = 1;
     var ci = 0;
@@ -690,7 +687,8 @@ fn main() {
         ci = ci + 1;
     }
     assert_eq(ok_seq, 1, "every dependency precedes its dependent (p000..p311)");
-    var bigord2 = payload(resolve_build_order(bigpkgs, bigadj));
+    var bigres2_t, bigord2 = resolve_build_order(bigpkgs, bigadj);
+    assert_eq(is_ok(bigres2_t), 1, "312-chain resolves on the second run");
     var det = 1;
     var di = 0;
     while (di < BIGN) {
@@ -848,8 +846,8 @@ fn main() {
     vec_push(patches, "fix-musl.patch");
     vec_push(patches, "agnos-paths.patch");
     var src = src_new("https://example.com/x.tar.gz",
-    "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
-    patches);
+      "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
+      patches);
     assert(streq(src_url(src), "https://example.com/x.tar.gz"), "url");
     assert(streq(src_sha256(src), "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0"), "sha256");
     assert_eq(vec_len(src_patches(src)), 2, "patches length");
@@ -887,11 +885,11 @@ fn main() {
 
     test_group("BuildSteps: all fields set");
     var bld = bld_new("./configure --prefix=/usr",
-    "make -j$(nproc)",
-    "make test",
-    "make DESTDIR=$PKG install",
-    "sed -i 's/foo/bar/' Makefile.in",
-    "rm -rf $PKG/usr/share/doc");
+      "make -j$(nproc)",
+      "make test",
+      "make DESTDIR=$PKG install",
+      "sed -i 's/foo/bar/' Makefile.in",
+      "rm -rf $PKG/usr/share/doc");
     assert(streq(bld_configure(bld), "./configure --prefix=/usr"), "configure");
     assert(streq(bld_make(bld), "make -j$(nproc)"), "make");
     assert(streq(bld_check(bld), "make test"), "check");
@@ -1185,146 +1183,146 @@ fn main() {
 
     test_group("validate_recipe: empty name -> error");
     var v_noname = validate_recipe(recipe_new(
-    pkg_new("", "1.0.0", "greeting", "MIT", vec_new(), 1, 0),
-    _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
+        pkg_new("", "1.0.0", "greeting", "MIT", vec_new(), 1, 0),
+        _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_noname), 0, "rejected");
     assert_eq(_has_error(v_noname, "recipe has empty package name"), 1, "specific message");
 
     test_group("validate_recipe: unsafe chars in name -> error");
     var v_unsafe = validate_recipe(recipe_new(
-    pkg_new("bad/name", "1.0", "d", "L", vec_new(), 1, 0),
-    _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
+        pkg_new("bad/name", "1.0", "d", "L", vec_new(), 1, 0),
+        _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_unsafe), 0, "rejected");
     assert_eq(_has_error(v_unsafe, "package name contains unsafe characters (/, .., space, or backslash)"), 1, "specific message");
 
     test_group("validate_recipe: disallowed chars in name -> error");
     var v_atbang = validate_recipe(recipe_new(
-    pkg_new("bad@name", "1.0", "d", "L", vec_new(), 1, 0),
-    _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
+        pkg_new("bad@name", "1.0", "d", "L", vec_new(), 1, 0),
+        _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_atbang), 0, "rejected");
     assert_eq(_has_error(v_atbang, "package name contains invalid characters (only A-Z, a-z, 0-9, '.', '-', '_' allowed)"), 1, "specific message");
 
     test_group("validate_recipe: empty version -> error");
     var v_nover = validate_recipe(recipe_new(
-    pkg_new("hello", "", "d", "L", vec_new(), 1, 0),
-    _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
+        pkg_new("hello", "", "d", "L", vec_new(), 1, 0),
+        _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_nover), 0, "rejected");
     assert_eq(_has_error(v_nover, "recipe has empty package version"), 1, "specific message");
 
     test_group("validate_recipe: single-component version -> warning");
     var v_ver1 = validate_recipe(recipe_new(
-    pkg_new("hello", "7", "d", "L", vec_new(), 1, 0),
-    _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
+        pkg_new("hello", "7", "d", "L", vec_new(), 1, 0),
+        _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_ver1), 1, "still valid");
     assert_eq(_has_warning(v_ver1, "version may not be a valid version string (no '.' separator)"), 1, "warning present");
 
     test_group("validate_recipe: empty description -> warning");
     var v_nodesc = validate_recipe(recipe_new(
-    pkg_new("hello", "1.0", "", "L", vec_new(), 1, 0),
-    _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
+        pkg_new("hello", "1.0", "", "L", vec_new(), 1, 0),
+        _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_nodesc), 1, "still valid");
     assert_eq(_has_warning(v_nodesc, "package description is empty"), 1, "warning present");
 
     test_group("validate_recipe: empty license -> warning");
     var v_nolic = validate_recipe(recipe_new(
-    pkg_new("hello", "1.0", "d", "", vec_new(), 1, 0),
-    _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
+        pkg_new("hello", "1.0", "d", "", vec_new(), 1, 0),
+        _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_nolic), 1, "still valid");
     assert_eq(_has_warning(v_nolic, "package license is empty"), 1, "warning present");
 
     test_group("validate_recipe: release = 0 -> warning");
     var v_r0 = validate_recipe(recipe_new(
-    pkg_new("hello", "1.0", "d", "L", vec_new(), 0, 0),
-    _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
+        pkg_new("hello", "1.0", "d", "L", vec_new(), 0, 0),
+        _valid_src(), _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_r0), 1, "still valid");
     assert_eq(_has_warning(v_r0, "release number is 0, should start at 1"), 1, "warning present");
 
     test_group("validate_recipe: empty source url -> error");
     var v_nourl2 = validate_recipe(recipe_new(
-    _valid_pkg(),
-    src_new("", "abc", vec_new()),
-    _valid_dep(), _valid_bld(), _valid_sec()));
+        _valid_pkg(),
+        src_new("", "abc", vec_new()),
+        _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_nourl2), 0, "rejected");
     assert_eq(_has_error(v_nourl2, "recipe has empty source URL"), 1, "specific message");
 
     test_group("validate_recipe: non-http(s) url -> error");
     var v_ftp = validate_recipe(recipe_new(
-    _valid_pkg(),
-    src_new("ftp://example.com/x", "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0", vec_new()),
-    _valid_dep(), _valid_bld(), _valid_sec()));
+        _valid_pkg(),
+        src_new("ftp://example.com/x", "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0", vec_new()),
+        _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_ftp), 0, "rejected");
     assert_eq(_has_error(v_ftp, "source URL uses an unsupported scheme; only https:// and http:// are allowed"), 1, "specific message");
 
     test_group("validate_recipe: local source -> ok (no source checks)");
     var v_local = validate_recipe(recipe_new(
-    _valid_pkg(), src_new_local(vec_new()),
-    _valid_dep(), _valid_bld(), _valid_sec()));
+        _valid_pkg(), src_new_local(vec_new()),
+        _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_local), 1, "local meta-package valid (no url/sha required)");
 
     test_group("validate_recipe: github source valid -> ok");
     var v_gh = validate_recipe(recipe_new(
-    _valid_pkg(),
-    src_new_github("MacCracken/patra", "patra-*-src.tar.gz",
-    "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0", vec_new()),
-    _valid_dep(), _valid_bld(), _valid_sec()));
+        _valid_pkg(),
+        src_new_github("MacCracken/patra", "patra-*-src.tar.gz",
+          "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0", vec_new()),
+        _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_gh), 1, "valid github source");
 
     test_group("validate_recipe: github repo not owner/repo -> error");
     var v_ghbad = validate_recipe(recipe_new(
-    _valid_pkg(),
-    src_new_github("noslug", "asset.tar.gz", "abc", vec_new()),
-    _valid_dep(), _valid_bld(), _valid_sec()));
+        _valid_pkg(),
+        src_new_github("noslug", "asset.tar.gz", "abc", vec_new()),
+        _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_ghbad), 0, "rejected");
     assert_eq(_has_error(v_ghbad, "github_release must be in \"owner/repo\" form"), 1, "specific message");
 
     test_group("validate_recipe: github missing release_asset -> error");
     var v_ghna = validate_recipe(recipe_new(
-    _valid_pkg(),
-    src_new_github("o/r", "", "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0", vec_new()),
-    _valid_dep(), _valid_bld(), _valid_sec()));
+        _valid_pkg(),
+        src_new_github("o/r", "", "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0", vec_new()),
+        _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_ghna), 0, "rejected");
     assert_eq(_has_error(v_ghna, "github_release source has empty release_asset"), 1, "specific message");
 
     test_group("validate_recipe: empty sha256 -> error");
     var v_nosha = validate_recipe(recipe_new(
-    _valid_pkg(),
-    src_new("https://x/y", "", vec_new()),
-    _valid_dep(), _valid_bld(), _valid_sec()));
+        _valid_pkg(),
+        src_new("https://x/y", "", vec_new()),
+        _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_nosha), 0, "rejected");
     assert_eq(_has_error(v_nosha, "recipe has empty source sha256"), 1, "specific message");
 
     test_group("validate_recipe: malformed sha256 -> error (SEC-07)");
     var v_shortsha = validate_recipe(recipe_new(
-    _valid_pkg(),
-    src_new("https://x/y", "abc123", vec_new()),
-    _valid_dep(), _valid_bld(), _valid_sec()));
+        _valid_pkg(),
+        src_new("https://x/y", "abc123", vec_new()),
+        _valid_dep(), _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_shortsha), 0, "rejected (malformed sha is a hard error)");
     assert_eq(_has_error(v_shortsha, "source sha256 is not a valid lowercase 64-character hex digest"), 1, "error present");
 
     test_group("validate_recipe: no build steps -> warning");
     var v_nobld = validate_recipe(recipe_new(
-    _valid_pkg(), _valid_src(), _valid_dep(),
-    bld_new(0, 0, 0, 0, 0, 0),
-    _valid_sec()));
+        _valid_pkg(), _valid_src(), _valid_dep(),
+        bld_new(0, 0, 0, 0, 0, 0),
+        _valid_sec()));
     assert_eq(val_ok(v_nobld), 1, "still valid");
     assert_eq(_has_warning(v_nobld, "recipe has no build steps defined"), 1, "warning present");
 
     test_group("validate_recipe: build step present silences no-build-steps warning");
     var v_has_configure = validate_recipe(recipe_new(
-    _valid_pkg(), _valid_src(), _valid_dep(),
-    bld_new("./configure", 0, 0, 0, 0, 0),
-    _valid_sec()));
+        _valid_pkg(), _valid_src(), _valid_dep(),
+        bld_new("./configure", 0, 0, 0, 0, 0),
+        _valid_sec()));
     assert_eq(_has_warning(v_has_configure, "recipe has no build steps defined"), 0, "configure alone suffices");
     var v_has_install = validate_recipe(recipe_new(
-    _valid_pkg(), _valid_src(), _valid_dep(),
-    bld_new(0, 0, 0, "make install", 0, 0),
-    _valid_sec()));
+        _valid_pkg(), _valid_src(), _valid_dep(),
+        bld_new(0, 0, 0, "make install", 0, 0),
+        _valid_sec()));
     assert_eq(_has_warning(v_has_install, "recipe has no build steps defined"), 0, "install alone suffices");
 
     test_group("validate_recipe: no hardening flags -> warning");
     var v_nohard = validate_recipe(recipe_new(
-    _valid_pkg(), _valid_src(), _valid_dep(), _valid_bld(),
-    sec_new(vec_new(), 0, 0)));
+        _valid_pkg(), _valid_src(), _valid_dep(), _valid_bld(),
+        sec_new(vec_new(), 0, 0)));
     assert_eq(val_ok(v_nohard), 1, "still valid");
     assert_eq(_has_warning(v_nohard, "no hardening flags specified"), 1, "warning present");
 
@@ -1333,9 +1331,9 @@ fn main() {
     vec_push(bad_deps_rt, "glibc");
     vec_push(bad_deps_rt, "../etc/passwd");
     var v_baddep = validate_recipe(recipe_new(
-    _valid_pkg(), _valid_src(),
-    dep_new(bad_deps_rt, vec_new()),
-    _valid_bld(), _valid_sec()));
+        _valid_pkg(), _valid_src(),
+        dep_new(bad_deps_rt, vec_new()),
+        _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_baddep), 0, "rejected");
     assert_eq(_has_error(v_baddep, "dependency name contains unsafe characters"), 1, "specific message");
 
@@ -1344,9 +1342,9 @@ fn main() {
     vec_push(bad_deps_bd, "make");
     vec_push(bad_deps_bd, "perl@5");
     var v_bad_bd = validate_recipe(recipe_new(
-    _valid_pkg(), _valid_src(),
-    dep_new(vec_new(), bad_deps_bd),
-    _valid_bld(), _valid_sec()));
+        _valid_pkg(), _valid_src(),
+        dep_new(vec_new(), bad_deps_bd),
+        _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_bad_bd), 0, "rejected");
     assert_eq(_has_error(v_bad_bd, "dependency name contains invalid characters"), 1, "specific message");
 
@@ -1354,9 +1352,9 @@ fn main() {
     var empty_dep = vec_new();
     vec_push(empty_dep, "");
     var v_emptydep = validate_recipe(recipe_new(
-    _valid_pkg(), _valid_src(),
-    dep_new(empty_dep, vec_new()),
-    _valid_bld(), _valid_sec()));
+        _valid_pkg(), _valid_src(),
+        dep_new(empty_dep, vec_new()),
+        _valid_bld(), _valid_sec()));
     assert_eq(val_ok(v_emptydep), 0, "rejected");
     assert_eq(_has_error(v_emptydep, "dependency name is empty"), 1, "specific message");
 
@@ -1366,13 +1364,13 @@ fn main() {
     var deps_rt_multi = vec_new();
     vec_push(deps_rt_multi, "bad dep");
     var v_multi = validate_recipe(recipe_new(
-    pkg_new("hello", "1.0", "d", "", vec_new(), 0, 0),
-    src_new("ftp://example.com/x",
-    "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
-    vec_new()),
-    dep_new(deps_rt_multi, vec_new()),
-    _valid_bld(),
-    sec_new(vec_new(), 0, 0)));
+        pkg_new("hello", "1.0", "d", "", vec_new(), 0, 0),
+        src_new("ftp://example.com/x",
+          "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
+          vec_new()),
+        dep_new(deps_rt_multi, vec_new()),
+        _valid_bld(),
+        sec_new(vec_new(), 0, 0)));
     assert_eq(val_ok(v_multi), 0, "rejected");
     # Both errors collected in a single pass:
     assert_eq(_has_error(v_multi, "source URL uses an unsupported scheme; only https:// and http:// are allowed"), 1, "ftp error");
@@ -1453,8 +1451,8 @@ fn main() {
 
     test_group("ArkFileEntry: regular file");
     var regular = afe_regular("/usr/bin/hello",
-    "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
-    4096);
+      "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+      4096);
     assert(streq(afe_path(regular), "/usr/bin/hello"), "path");
     assert_eq(afe_size(regular), 4096, "size");
     assert_eq(afe_file_type(regular), ARK_FT_REGULAR, "type");
@@ -1651,10 +1649,10 @@ fn main() {
     vec_push(cam_rt, "glibc");
     vec_push(cam_rt, "zlib");
     var cam_pkg = pkg_new("openssl", "3.5.2", "TLS/SSL library", "Apache-2.0",
-    cam_groups, 3, "x86_64");
+      cam_groups, 3, "x86_64");
     var cam_src = src_new("https://www.openssl.org/source/openssl-3.5.2.tar.gz",
-    "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
-    vec_new());
+      "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
+      vec_new());
     var cam_dep = dep_new(cam_rt, vec_new());
     var cam_bld = bld_new(0, "make", 0, "make install", 0, 0);
     var cam_sec = sec_new(vec_new(), 0, 0);
@@ -1747,7 +1745,7 @@ fn main() {
     test_group("BuildContext: roundtrip");
     var bcx_recipe = _valid_recipe();
     var bcx = bcx_new(bcx_recipe, "/src/hello-1.0", "/build/hello-1.0",
-    "/pkg/hello-1.0", "/out", "x86_64");
+      "/pkg/hello-1.0", "/out", "x86_64");
     assert_eq(bcx_recipe(bcx), bcx_recipe, "recipe pointer");
     assert(streq(bcx_source_dir(bcx), "/src/hello-1.0"), "source_dir");
     assert(streq(bcx_build_dir(bcx), "/build/hello-1.0"), "build_dir");
@@ -1817,7 +1815,7 @@ fn main() {
     str_builder_add_cstr(hello_sb, "sha256 = \"deadbeef\"\n");
     var hello_cyml = str_cstr(str_builder_build(hello_sb));
     assert(file_write_all("/tmp/takumi-engine-test/hello.cyml",
-    hello_cyml, strlen(hello_cyml)) > 0, "write hello.cyml");
+        hello_cyml, strlen(hello_cyml)) > 0, "write hello.cyml");
 
     var world_sb = str_builder_new();
     str_builder_add_cstr(world_sb, "[package]\n");
@@ -1830,12 +1828,12 @@ fn main() {
     str_builder_add_cstr(world_sb, "sha256 = \"feedface\"\n");
     var world_cyml = str_cstr(str_builder_build(world_sb));
     assert(file_write_all("/tmp/takumi-engine-test/world.cyml",
-    world_cyml, strlen(world_cyml)) > 0, "write world.cyml");
+        world_cyml, strlen(world_cyml)) > 0, "write world.cyml");
 
     # Junk file with non-.cyml extension should be ignored.
     var junk = "not a recipe";
     assert(file_write_all("/tmp/takumi-engine-test/notes.txt",
-    junk, strlen(junk)) > 0, "write notes.txt");
+        junk, strlen(junk)) > 0, "write notes.txt");
 
     var scan_sys = tbs_new(tbs_dir, "/tmp/build", "/tmp/output");
     var loaded = tbs_load_all_recipes(scan_sys);
@@ -1890,10 +1888,10 @@ fn main() {
     vec_push(ark_rt, "libc");
     var ark_pkg = pkg_new("myapp", "2.1.0", ark_desc, "GPL-3.0-only", ark_groups, 1, "x86_64");
     var ark_src = src_new("https://example.com/myapp-2.1.0.tar.gz",
-    "1111111111111111111111111111111111111111111111111111111111111111",
-    vec_new());
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      vec_new());
     var ark_recipe = recipe_new(ark_pkg, ark_src, dep_new(ark_rt, vec_new()),
-    bld_new(0, "make", 0, "make install", 0, 0), sec_new(vec_new(), 0, 0));
+      bld_new(0, "make", 0, "make install", 0, 0), sec_new(vec_new(), 0, 0));
     var ark_man = create_ark_manifest(ark_recipe, ark_entries, "x86_64", 1700000000);
 
     # A fixed 32-byte signing seed (deterministic key -> reproducible sig).
@@ -2029,9 +2027,9 @@ fn main() {
 
     test_group("cli: _ark_out_path");
     assert(str_eq_cstr(str_from(_ark_out_path("/out", "curl", "8.20.0")), "/out/curl-8_20_0.ark"),
-    "name + dotted version -> cache filename");
+      "name + dotted version -> cache filename");
     assert(str_eq_cstr(str_from(_ark_out_path("/cache", "my.pkg", "1.0.0")), "/cache/my_pkg-1_0_0.ark"),
-    "dotted name + version both sanitized");
+      "dotted name + version both sanitized");
     assert(str_eq_cstr(str_from(_ark_out_path("/d", "z", "0")), "/d/z-0.ark"), "minimal name/version");
 
     # ===================================================================
@@ -2476,7 +2474,7 @@ fn main() {
     var fl_src = src_new_local(vec_new());
     var fl_recipe_pkg = pkg_new("meta", "1.0", "d", "MIT", vec_new(), 1, "x86_64");
     var fl_dummy = recipe_new(fl_recipe_pkg, fl_src, dep_new(vec_new(), vec_new()),
-    bld_new(0, 0, 0, 0, 0, 0), sec_new(vec_new(), 0, 0));
+      bld_new(0, 0, 0, 0, 0, 0), sec_new(vec_new(), 0, 0));
     assert_eq(fetch_source(recipe_source(fl_dummy), "/tmp/takumi-nofetch"), 0 - FETCH_ERR_NO_SOURCE, "LOCAL -> NO_SOURCE");
 
     test_group("fetch: github API URL + JSON path builders");
@@ -2513,7 +2511,7 @@ fn main() {
 
     test_group("exec_build: success populates the fake-root");
     var ok_bld = bld_new(0, 0, 0,
-    "mkdir -p \"$PKG/usr/bin\" && printf x > \"$PKG/usr/bin/t\"", 0, 0);
+      "mkdir -p \"$PKG/usr/bin\" && printf x > \"$PKG/usr/bin/t\"", 0, 0);
     var ok_recipe = recipe_new(be_pkg, be_src, be_dep, ok_bld, be_sec);
     var ok_ctx = stage_build_dirs(bld_root, "/tmp/takumi-build-test/out", "demo", "x86_64", ok_recipe);
     var ok_entry = exec_build(ok_ctx, 1000, sbcfg_new(0, 0, 0, 0, SANDBOX_TIMEOUT_MS));
@@ -2544,7 +2542,7 @@ fn main() {
 
     test_group("exec_build: failing step -> FAILED, fail-closed");
     var bad_bld = bld_new(0, "exit 7", 0,
-    "mkdir -p \"$PKG/should-not-exist\"", 0, 0);
+      "mkdir -p \"$PKG/should-not-exist\"", 0, 0);
     var bad_recipe = recipe_new(be_pkg, be_src, be_dep, bad_bld, be_sec);
     var bad_ctx = stage_build_dirs(bld_root, "/tmp/takumi-build-test/out", "demo", "x86_64", bad_recipe);
     var bad_entry = exec_build(bad_ctx, 1000, sbcfg_new(0, 0, 0, 0, SANDBOX_TIMEOUT_MS));
@@ -2634,8 +2632,8 @@ fn main() {
     assert(file_write_all("/tmp/takumi-patch-test/fix.patch", diff, strlen(diff)) > 0, "patch: write fix.patch");
     var ppatches = vec_new(); vec_push(ppatches, "fix.patch");
     var precipe = recipe_new(pkg_new("p", "1.0", "d", "MIT", vec_new(), 1, "x86_64"),
-    src_new_local(ppatches), dep_new(vec_new(), vec_new()),
-    bld_new(0, 0, 0, 0, 0, 0), sec_new(vec_new(), 0, 0));
+      src_new_local(ppatches), dep_new(vec_new(), vec_new()),
+      bld_new(0, 0, 0, 0, 0, 0), sec_new(vec_new(), 0, 0));
     assert_eq(apply_patches(precipe, psrc, pdir), 0, "apply real patch -> 0");
     var prb = alloc(128);
     var prn = file_read_all("/tmp/takumi-patch-test/src/foo.txt", prb, 128);
@@ -2647,8 +2645,8 @@ fn main() {
     file_write_all("/tmp/takumi-patch-test/bad.patch", bdiff, strlen(bdiff));
     var bpatches = vec_new(); vec_push(bpatches, "bad.patch");
     var brecipe = recipe_new(pkg_new("p", "1.0", "d", "MIT", vec_new(), 1, "x86_64"),
-    src_new_local(bpatches), dep_new(vec_new(), vec_new()),
-    bld_new(0, 0, 0, 0, 0, 0), sec_new(vec_new(), 0, 0));
+      src_new_local(bpatches), dep_new(vec_new(), vec_new()),
+      bld_new(0, 0, 0, 0, 0, 0), sec_new(vec_new(), 0, 0));
     assert(apply_patches(brecipe, psrc, pdir) != 0, "non-applying patch -> non-zero (fail-closed)");
     exec_vec(prm);
 
