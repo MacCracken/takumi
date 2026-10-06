@@ -84,6 +84,21 @@ items filed as **agnos 1.51.x (c)/(d)/(e)**. Today every build step runs via
       multi-member `.tar.gz` whose last-member ISIZE under-sizes the buffer is
       rejected rather than grown). Low priority — single-member is the norm.
 
+## Cyrius pin bumps (filed by cyrius)
+
+- [ ] **Declare `sakshi` in `[deps] stdlib` before bumping to cyrius ≥ 6.6.18** (filed 2026-10-06 from
+      cyrius 6.6.18, P4 option 2). ⛔ Nothing to do until cyrius 6.6.18 is tagged and out and the sigil /
+      sandhi regenerations against it have shipped. takumi declares `sandhi` but not `sakshi`; the
+      vendored `lib/sandhi.cyr` fold includes nothing and calls `sakshi_span_enter` /
+      `sakshi_span_exit`, and `lib/sakshi.cyr` reached takumi's `lib/` only because sigil's `.deps`
+      sidecar over-reported it. From 6.6.18 a sidecar names only what its bundle needs, so once sigil
+      regenerates takumi's build fails with `undefined function 'sakshi_span_enter'`, and the 6.6.18
+      CLI prints the remedy under the error:
+      `hint: 'sakshi_span_enter' is defined by stdlib leaf 'sakshi' — add it to [deps] stdlib in cyrius.cyml`.
+      Remedy: add `"sakshi"` to `[deps] stdlib`, `cyrius deps`, rebuild; repeat while a `hint:` line names
+      another leaf. Harmless to keep after cyrius 6.6.19 re-vendors the folds with their requires blocks.
+      Detail: cyrius `docs/development/ecosystem-migration-6.6.18.md`.
+
 ## Known residuals (accepted at 1.0)
 
 - **SEC-11** (timeout escape via double-fork) — documented; closed by the PID
