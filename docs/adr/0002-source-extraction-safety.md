@@ -12,7 +12,7 @@
 > decisions below (typeflag allow-list, path-traversal guard, fail-closed
 > policy) are unchanged and apply identically to the new envelopes.
 
-> **Amendment after 1.1.3**: the caller is now `unpack_source`, which sends a
+> **1.1.4 amendment**: the caller is now `unpack_source`, which sends a
 > source here only if its name or its contents say it is an archive, and copies a
 > single plain file into the source directory instead. A source that reaches the
 > extractor and fails still fails the build. The rule is in

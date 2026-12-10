@@ -1,6 +1,6 @@
 # 0015 — Plain-file sources: telling a file from an archive
 
-- **Status**: accepted (unreleased, after takumi 1.1.3)
+- **Status**: accepted (takumi 1.1.4)
 - **Date**: 2026-12-10
 - **Builds on**: [ADR 0002](0002-source-extraction-safety.md) (extraction
   safety), [ADR 0006](0006-source-download.md) (download + the hash gate)
