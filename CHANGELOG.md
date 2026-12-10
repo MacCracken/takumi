@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-10
+
+### Changed
+
+- **Toolchain `6.6.2` → `6.7.18`; `[deps.sigil]` tag `3.9.9` → `3.14.0`.** `cyrius lib sync --full`
+  re-vendored the committed `lib/` from the 6.7.18 snapshot (113 files). Among the folds: sandhi
+  1.9.16 → 1.13.7, sakshi 2.5.1 → 2.5.10, bayan 1.5.5 → 1.11.1, sankoch 2.7.14 → 2.8.9, and the
+  sigil fold 3.12.16 → 3.13.15. New files: `alloc_cx`, `poison`, `tls_hostid` and `unicode/`.
+  `cyrius.lock` went from 104 rows to 114, plus a commit pin for sigil 3.14.0 (`87382c1`). Under
+  6.7.6's git-first rule, the first default resolve adds that pin.
+- **Which sigil is compiled.** The build compiles the toolchain's sigil fold (3.13.15), not the
+  3.14.0 tag. sandhi requires `lib/sigil.cyr`, so the resolver copies the stdlib leaf first. It then
+  refuses the dep artifact of the same name and warns "refusing to overwrite stdlib leaf 'sigil'".
+  The tag is cloned and its commit is pinned, but its bundle is never compiled. takumi uses only
+  sigil's SHA-256, Ed25519 and hex helpers. Since 6.7.6 the `path = "../sigil"` line is a dev
+  override read only in local mode (`CYRIUS_LOCAL=1`); a default build builds the tag.
+- **Key lookups use `bayan_toml_get_by_cstr`** in place of the deprecated `toml_get`
+  (`src/parse.cyr` `_get_cstr` / `_get_int` / `_get_array_cstrs`, `src/ark_format.cyr`
+  `_man_get_str` / `_man_get_arr`). bayan 1.11.0 (cyrius 6.7.17) deprecated the bare alias, which
+  forwards to the same function, so nothing changes at run time. Every key passed is a C-string
+  literal.
+
+### Fixed
+
+- **The 6.6.2 build failure is gone.** At the 6.6.2 pin these all failed with "refusing to emit
+  binary with 2 reachable undefined function(s)" (`sakshi_span_enter` / `sakshi_span_exit`): the
+  host build, `tests/takumi.tcyr`, the fuzz harness and the bench. sandhi 1.9.16 calls sakshi's
+  span functions, but its bundle had no Requires block, and takumi never declared `sakshi`. sakshi
+  got into scope only through sigil's `dist/sigil.deps` sidecar. That sidecar named sakshi in sigil
+  3.12.16 – 3.13.7 and no longer does, and the local `../sigil` checkout (which the pre-6.7.6
+  `path` override read) is now 3.14.0. At 6.7.18, sandhi 1.13.7's compile-verified Requires block
+  includes `lib/sakshi.cyr` itself.
+- **`src/ark_format.cyr:65` wrote one byte too many.** The "ark: str_builder grow failed\n" message
+  is 29 bytes but was written with length 30, so a NUL also went to stderr. Found by cyrlint's
+  write-length rule (cyrius 6.7.11).
+
+### Verification (6.6.2 → 6.7.18)
+
+- Host build: failed → OK (3,274,784 B). `tests/mkfixture.cyr` builds and writes an `.ark`.
+- `cyrius test` (`tests/takumi.tcyr`): compile error, 0 passed / 1 failed → **879 passed,
+  0 failed**.
+- `cyrius fuzz` and `cyrius test tests/takumi.fcyr`: compile error → 1 passed, 0 failed.
+- `cyrius bench tests/takumi.bcyr`: compile error → all 15 benchmarks run.
+- `scripts/integration.sh`: "BUILD FAILED" → all 29 checks in CI's scope pass. The optional local
+  zugot sweep, which CI does not run, orders all 535 packages but validates 538 of 563 recipes
+  against its floor of 539, so the script exits 1. The
+  pre-migration 6.4.43 binary gives the same 538, recipe by recipe, so the drop comes from the
+  local `../zugot` checkout, not from this change.
+- `cyrius fmt --check`: clean → clean. `cyrius lint src/*.cyr`: 0 warnings → 1 (the new
+  write-length rule) → 0 after the fix. `cyrius deps --verify` and `--locked`: clean.
+- `cyrius build --agnos`: fails at both pins, for a reason that predates this change. takumi's
+  sandbox calls Linux-only syscalls that agnos does not define (`sys_landlock_*`, `sys_prctl`,
+  `sys_setsid`, `sys_execve`, `sys_utimensat`). It also uses Linux arities for `sys_lstat`,
+  `sys_readlink`, `sys_symlink` and `sys_waitpid`, plus `WNOHANG`. 6.7.18 removed only the
+  `sakshi_span_*` and `sys_getgid` entries from the list.
+- The new advisory "large static data (170,048 bytes)" comes from the libraries: an empty
+  program built with takumi's `[deps]` reports 168,640 bytes.
+
 ## [1.1.2] - 2026-09-11
 
 ### Changed

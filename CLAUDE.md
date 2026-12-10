@@ -5,7 +5,7 @@
 **Takumi** (Japanese: 匠 — master craftsman) — Package build system for AGNOS (.ark packages from CYML recipes). CYML is TOML-header + markdown-body in one file — structured recipe metadata above `---`, prose build notes / maintainer commentary below.
 
 - **Type**: Binary
-- **Language**: Cyrius (toolchain pinned in `cyrius.cyml`; currently 6.2.20).
+- **Language**: Cyrius (toolchain pinned in `cyrius.cyml`; currently 6.7.18).
   The original Rust implementation is preserved under `rust-old/` as a
   historical reference — the Cyrius port reached feature parity and shipped 1.0.
 - **License**: GPL-3.0-only

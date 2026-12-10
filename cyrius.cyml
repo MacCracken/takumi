@@ -4,7 +4,7 @@ version = "${file:VERSION}"
 description = "takumi — package build system for AGNOS (.ark packages from CYML recipes)"
 license = "GPL-3.0-only"
 language = "cyrius"
-cyrius = "6.6.2"
+cyrius = "6.7.18"
 
 [build]
 entry = "src/main.cyr"
@@ -16,5 +16,5 @@ stdlib = ["string", "fmt", "alloc", "vec", "str", "slice", "syscalls", "io", "ar
 [deps.sigil]
 git = "https://github.com/MacCracken/sigil.git"
 path = "../sigil"
-tag = "3.9.9"
+tag = "3.14.0"
 modules = ["dist/sigil.cyr"]

@@ -62,7 +62,7 @@ fn _put_u64(sb, v) { _put_u32(sb, v); _put_u32(sb, v >> 32); return 0; }
 fn _sb_add_raw(sb, ptr, len) {
     if (len <= 0) { return 0; }
     if (_sb_grow(sb, len) != 0) {
-        syscall(1, 2, "ark: str_builder grow failed\n", 30);
+        syscall(1, 2, "ark: str_builder grow failed\n", 29);
         _sb_die();
     }
     var buf = load64(sb);
@@ -207,9 +207,9 @@ fn _unescape_bytes(data, n) {
 fn _toml_unescape(s) { return _unescape_bytes(str_data(s), str_len(s)); }
 fn _toml_unescape_cstr(c) { return _unescape_bytes(c, strlen(c)); }
 
-# toml_get + un-escape -> fresh cstr, or 0 if key absent.
+# bayan_toml_get_by_cstr + un-escape -> fresh cstr, or 0 if key absent.
 fn _man_get_str(pairs, key) {
-    var s = toml_get(pairs, key);
+    var s = bayan_toml_get_by_cstr(pairs, key);
     if (s == 0) { return 0; }
     return _toml_unescape(s);
 }
@@ -217,7 +217,7 @@ fn _man_get_str(pairs, key) {
 # Parse + un-escape an inline string array into a vec of cstr. Package
 # names carry no escapes in practice, but we un-escape for symmetry.
 fn _man_get_arr(pairs, key) {
-    var s = toml_get(pairs, key);
+    var s = bayan_toml_get_by_cstr(pairs, key);
     if (s == 0) { return vec_new(); }
     var raw = _parse_array_cstrs(s);
     var out = vec_new();

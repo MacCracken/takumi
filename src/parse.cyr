@@ -98,17 +98,17 @@ fn _find_section(sections, name) {
     return 0;
 }
 
-# toml_get returns a Str; _get_cstr copies into a NUL-terminated
+# bayan_toml_get_by_cstr returns a Str; _get_cstr copies into a NUL-terminated
 # allocation so consumers don't depend on the parser's buffer staying
 # alive.
 fn _get_cstr(pairs, key) {
-    var s = toml_get(pairs, key);
+    var s = bayan_toml_get_by_cstr(pairs, key);
     if (s == 0) { return 0; }
     return str_cstr(s);
 }
 
 fn _get_int(pairs, key, fallback) {
-    var s = toml_get(pairs, key);
+    var s = bayan_toml_get_by_cstr(pairs, key);
     if (s == 0) { return fallback; }
     return str_to_int(s);
 }
@@ -145,7 +145,7 @@ fn _parse_array_cstrs(arr_str) {
 }
 
 fn _get_array_cstrs(pairs, key) {
-    var s = toml_get(pairs, key);
+    var s = bayan_toml_get_by_cstr(pairs, key);
     if (s == 0) { return vec_new(); }
     return _parse_array_cstrs(s);
 }

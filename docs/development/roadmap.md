@@ -121,3 +121,73 @@ items filed as **agnos 1.51.x (c)/(d)/(e)**. Today every build step runs via
   trusted, so this is defense-in-depth, not a containment hole.
 - The sandbox is **not** a containment boundary against a *malicious* recipe
   (recipes are trusted/curated). See the audit's threat model.
+
+## Adopting cmdit (CLI parsing)
+
+Surveyed 2026-10-14 against cmdit 1.2.6 (1.3.0 has the same API). Demand-gated, not a forced
+sweep, and the lowest priority of the tier-2 verb tools: the CLI is small and already has the
+shape cmdit wants — a pure, vec-driven `cli_dispatch` ([ADR 0003](../adr/0003-cli-surface.md))
+and 0/1/2 exit codes matching `CMDIT_EXIT_*`. The gain is `--version`/`-V`, `--`, strict
+unknown-flag errors, completions, and losing the nested `if` ladder. (`src/flags.cyr` is
+CFLAGS/LDFLAGS assembly, not argument parsing.)
+
+**Hand-rolled today**
+
+- `src/main.cyr:22-33` copies `argv(1..)` into a vec; `cli_dispatch` (`src/cli.cyr:488-548`)
+  `streq`s 6 commands — `version`, `help`, `validate`, `list`, `order`, `build`. `-h`/`--help`
+  match only in the command slot (`cli.cyr:496-498`). No global flags, no `--version`/`-V`, no
+  `--` (`takumi --version` → "unknown command", exit 2). All output, errors included, is stdout.
+- `build` (`cli.cyr:513-543`): `--execute`/`-x`, `--keep-going`/`-k`, `--require-sandbox`,
+  `--signing-key <path>`. The first other token is `<dir>`; later ones, unknown flags included,
+  are dropped. An unknown flag (or `--help`) before the dir *becomes* the dir
+  (`build --frob d` → "build: not a directory: --frob", exit 1).
+- `validate` takes every token as a path (`cli.cyr:500-503`); `list`/`order` read `args[1]` and
+  ignore the rest (`cli.cyr:505-512`).
+
+**Site → cmdit**
+
+- 6 `cmdit_verb` rows (`version`/`help` stay verbs beside the auto flags); no verb →
+  `_print_usage`, exit 0; unknown → `cmdit_error(h) == CMDIT_ERR_UNKNOWN_VERB` keeps
+  "unknown command: X" + usage + exit 2 (`cli.cyr:545-547`).
+- `build`: child handle — `cmdit_bool(vh, 120, "execute", …)`, `cmdit_bool(vh, 107, "keep-going",
+  …)`, `cmdit_bool(vh, 0, "require-sandbox", …)`, `cmdit_str(vh, 0, "signing-key", 0, …)` +
+  `cmdit_metavar` — then `cmdit_parse_verb`, dir = `cmdit_positional(vh, 0)`, and the unchanged
+  `cmd_build` (`cli.cyr:435`). `list`/`order` keep "missing <dir>" + exit 2; `validate` takes all
+  positionals (or `cmdit_verb_trailing_after(h, <id>, 0)` to keep every-token-is-a-path).
+- `cmdit_version(h, takumi_version())` with `cmdit_new("takumi")` prints `takumi <VERSION>` to stdout,
+  byte-identical to `cmd_version` (`cli.cyr:68-71`). Keep `_print_usage` (`cli.cyr:48-64`) as the
+  help body: it is stdout and has per-command synopses that generated help cannot render
+  (named-positional help is cmdit v2 backlog).
+
+**Gaps (none block)**
+
+- cmdit's help renderers write stderr only; takumi's help is stdout, exit 0. Keeping
+  `_print_usage` sidesteps it; a stdout-target help render is a candidate append-only cmdit
+  addition if takumi ever wants generated help.
+- `cmdit_dispatch_argv` wants `argv[0]`; `cli_dispatch` takes the tail vec. Keep
+  `cli_dispatch(args)` as the ADR 0003 seam and materialize `["takumi", args…, 0]` inside it, so
+  no test needs rewriting.
+
+**Migration**
+
+- [ ] `cyrius.cyml`: no stdlib `flags` to drop; `args` + `io` already in `[deps] stdlib`
+  (`cyrius.cyml:14`). Add after `[deps.sigil]`; no pin bump (cmdit's dist compiles on 6.6.2).
+  1.3.0 is untagged as of 2026-10-14; 1.2.6 is the same API.
+  ```
+  [deps.cmdit]
+  git = "https://github.com/MacCracken/cmdit.git"
+  tag = "1.3.0"
+  modules = ["dist/cmdit.cyr"]
+  ```
+- [ ] Amend ADR 0003, which rejected a flag parser as "heavier than needed … can be revisited if
+  option parsing grows".
+- [ ] Tests: `tests/takumi.tcyr:2653-2662` and `:2693-2717` (exit codes via `cli_dispatch`) pass
+  unchanged; add `--version`, `-V`, `build --help`, an unknown `build` flag (now exit 2), `--`.
+  `tests/takumi.fcyr` is a stub with no CLI target.
+- [ ] Output identity: `scripts/integration.sh` (`:44-65`, `:95-388`; `ci.yml:61`) checks exit
+  codes only, so also diff stdout + stderr of `takumi`, `help`, `-h`, `version`, `frobnicate`,
+  `list`/`order`/`build` (plan) on `tests/fixtures` before vs after. Deliberate deltas: unknown
+  `build` flags exit 2, and a dash-leading path needs `--`.
+
+References: cmdit `README.md` and `docs/adr/0002-verb-dispatch.md` (identify-and-return,
+nesting as re-entry); stiva `src/main.cyr` is the worked verb tool.
