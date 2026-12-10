@@ -36,6 +36,7 @@ sha256 = "8d99142afd92576f30b0cd7cb42a8dc6809998bc5d607d88761f512e26c7db20"
 #   2. a GitHub release:  github_release = "owner/repo"
 #                         release_asset  = "name-*-glob.tar.gz"   (sha256 still required)
 #   3. a meta/alias package with no upstream:  local = true
+# The source can be a tar archive or one plain file, such as a released binary.
 patches = ["fix-build.patch"]   # optional; applied with `patch -p1` after extract
 
 [depends]
@@ -80,16 +81,18 @@ dependency cycle), `2` usage error.
 For each package, in dependency order:
 
 ```
-parse → fetch → verify (sha256) → extract → patch → build → package (.ark)
+parse → fetch → verify (sha256) → unpack → patch → build → package (.ark)
 ```
 
 1. **Fetch** the source over HTTPS (native TLS, no libssl). The artifact is
    **streamed** to disk, so source size is bounded only by disk + a wall-clock
    timeout (no in-memory cap). `local = true` recipes skip this.
 2. **Verify** the download against the recipe's `sha256` — a **hard gate**: a
-   mismatch aborts the build before anything is extracted.
-3. **Extract** the tarball (`.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`; `ustar`,
-   pre-POSIX `v7`, and PAX layouts), with a fail-closed path-traversal guard.
+   mismatch aborts the build before anything is unpacked.
+3. **Unpack** the source. A tarball (`.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`,
+   `.tar.zst`; `ustar`, pre-POSIX `v7`, and PAX layouts) is extracted with a
+   fail-closed path-traversal guard. Any other single file is copied in as it is
+   (see [Plain-file sources](#plain-file-sources)).
 4. **Patch** — apply each `source.patches` entry with `patch -p1`, in order,
    inside the extracted root.
 5. **Build** — run the `[build]` phases (see below).
@@ -97,11 +100,38 @@ parse → fetch → verify (sha256) → extract → patch → build → package 
 
 Outputs land in `/tmp/takumi-build/out/<name>.ark`.
 
+## Plain-file sources
+
+A source can be one file rather than an archive: a released binary, a `.pem`, a
+vendor's `.run` or `.deb`. After the sha256 check takumi copies it into the
+source directory, and build phases start in that directory:
+
+```toml
+[source]
+url = "https://github.com/MacCracken/kii/releases/download/2.7.0/kii-2.7.0-x86_64-linux"
+sha256 = "eb339ca9003e1ea0fee5cba673f0ab3d4a5336400130c7d4483ef7425fd33fa0"
+
+[build]
+install = '''
+install -Dm755 kii-2.7.0-x86_64-linux $PKG/usr/bin/kii
+'''
+```
+
+- The file keeps the **name at the end of the URL**, or the matched
+  `release_asset`'s name.
+- It is mode **0644**. Set the mode you want when you install it.
+- The name may hold letters, digits and `. _ - + ~`, and must start with a
+  letter, digit or `_`. Otherwise the build fails.
+- A file named like an archive, or that starts like one, must unpack as one. A
+  damaged tarball fails the build, and so does a `.zip`, which takumi cannot
+  unpack. The full rule is in [ADR 0015](../adr/0015-plain-file-sources.md).
+- The limit is 256 MiB, as it is for archives.
+
 ## The build environment
 
 Build phases run inside the extracted source root (takumi descends into the
-tarball's single top-level directory automatically). Before each phase, takumi
-exports a fixed prelude:
+tarball's single top-level directory automatically), or beside the file when the
+source is a plain file. Before each phase, takumi exports a fixed prelude:
 
 - `PKG` and `DESTDIR` — the **fake-root** to install into. **Install into
   `$PKG`/`$DESTDIR`, never into `/`.** takumi packages exactly what lands here.

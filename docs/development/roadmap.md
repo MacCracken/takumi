@@ -75,9 +75,18 @@ items filed as **agnos 1.51.x (c)/(d)/(e)**. Today every build step runs via
 - [ ] Explicit `backup` file list (beyond the `/etc/` heuristic)
 - [ ] Build options / feature flags per recipe
 - [ ] `size_compressed` in the manifest
+- [ ] **`.zip` sources** — zugot's `base/bun` and `desktops/fmt` expect one to be
+      unpacked. sankoch has a zip reader; the path guards of ADR 0002 must apply.
+- [ ] **Sources over 256 MiB** — zugot's `nvidia-driver` (403 MiB) and
+      `nvidia-cuda-toolkit` (5 GiB) stop at the cap. A plain file could be copied
+      in chunks, with no need to hold it in memory.
 
 ## Format / tooling
 
+- [ ] **File modes in the `.ark`** — format v1 records no mode, so a package built
+      with `/usr/bin/shakti` at 4755 says nothing about it, and ark writes every
+      file 0644: no installed program is executable. Needs a format change made
+      together with ark's reader (ADR 0001, *Format evolution*).
 - [ ] Fuzz harness for the tar/PAX/GNU + `.ark` parsers — blocked on a Cyrius
       AFL/libFuzzer equivalent (re-check when the toolchain ships one).
 - [ ] gzip multi-member grow-retry (correctness limit noted as SEC-18: a

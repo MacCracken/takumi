@@ -3,6 +3,12 @@
 - **Status**: accepted (takumi 0.9.2)
 - **Date**: 2026-06-17
 
+> **Amendment after 1.1.3**: the `assets.<i>.name` walk described below never
+> worked: `sandhi_json_get_string` follows nested objects only, not arrays. The
+> release answer is now parsed with bayan (`_gh_pick_asset_url`). After the hash
+> gate the caller is `unpack_source`, which also accepts a single plain file
+> ([ADR 0015](0015-plain-file-sources.md)).
+
 ## Context
 
 `build --execute` (0.9.1) could build `local` recipes but skipped every `url`/

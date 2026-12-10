@@ -11,7 +11,7 @@
 #   2  usage error
 #
 # `build <dir>` prints the plan and exits 2 (a dry run); `build <dir> --execute`
-# runs the full pipeline (fetch → verify → extract → patch → build → package)
+# runs the full pipeline (fetch → verify → unpack → patch → build → package)
 # and exits 0/1. `--keep-going` (-k) attempts every package, skips a failed
 # package's dependents, and prints a built/failed/skipped summary (for driving a
 # whole base-system set). `--require-sandbox` makes a step fail if it can't be
@@ -259,7 +259,7 @@ fn _cli_load_signing_seed(path) {
     return seed;
 }
 
-# Build one recipe end to end: stage -> (fetch -> verify -> extract for
+# Build one recipe end to end: stage -> (fetch -> verify -> unpack for
 # non-local) -> patch -> build (sandboxed) -> package. Prints its own
 # per-package error (incl. the failing phase) on failure. `seed` is the 32-byte
 # ed25519 signing seed (0 = produce an unsigned .ark). Returns 0 on success, 1
@@ -271,11 +271,13 @@ fn _cli_build_one(r, name, patch_dir, out_dir, cfg, seed) {
         return 1;
     }
     # Non-local recipes: fetch the source, verify its pinned hash (hard gate —
-    # never extract an unverified artifact), then extract it.
+    # never unpack an unverified artifact), then extract it, or copy it into the
+    # source dir if it is a single file rather than an archive (ADR 0015).
     if (src_kind(recipe_source(r)) != SRC_KIND_LOCAL) {
         var src = recipe_source(r);
         var dl = _join2(bcx_build_dir(ctx), "download");
-        if (fetch_source(src, dl) != 0) {
+        var url = 0;
+        if (fetch_source(src, dl, &url) != 0) {
             _cli_say2("build: source fetch failed: ", name);
             return 1;
         }
@@ -283,8 +285,10 @@ fn _cli_build_one(r, name, patch_dir, out_dir, cfg, seed) {
             _cli_say2("build: source hash mismatch: ", name);
             return 1;
         }
-        if (extract_archive(dl, bcx_source_dir(ctx)) != 0) {
+        var up = unpack_source(dl, bcx_source_dir(ctx), url);
+        if (up != 0) {
             _cli_say2("build: source extract failed: ", name);
+            _cli_say2("  ", src_err_text(0 - up));
             return 1;
         }
     }

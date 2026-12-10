@@ -1,10 +1,10 @@
 # takumi — source download over HTTPS (via stdlib `sandhi`).
 #
 # Fetches a recipe's source to a local file so the existing
-# verify_source_hash -> extract_archive -> build pipeline can run. sandhi
-# is the stdlib HTTP/1.1+2 client over TLS: it does the TLS handshake,
-# follows redirects (GitHub release -> CDN), and exposes dotted-path JSON
-# for resolving release assets.
+# verify_source_hash -> unpack_source -> build pipeline can run. sandhi
+# is the stdlib HTTP/1.1+2 client over TLS: it does the TLS handshake and
+# follows redirects (GitHub release -> CDN). The GitHub release answer is read
+# with bayan's JSON parser.
 #
 # The source artifact is fetched with sandhi's STREAMING download
 # (`sandhi_http_download`): the response body is written straight to the
@@ -158,20 +158,30 @@ fn _gh_api_url(repo) {
     return str_cstr(str_builder_build(sb));
 }
 
-# Dotted JSON path into the assets array: assets.<idx>.<field>.
-fn _gh_json_path(idx, field) {
-    var sb = str_builder_new();
-    str_builder_add_cstr(sb, "assets.");
-    str_builder_add_int(sb, idx);
-    str_builder_add_cstr(sb, ".");
-    str_builder_add_cstr(sb, field);
-    return str_cstr(str_builder_build(sb));
+# From a GitHub `releases/latest` answer (`len` bytes of JSON at `body`), the
+# browser_download_url of the first asset whose name matches `asset_pat`.
+# Returns a cstr URL, or 0 (not JSON / no assets / no match). Not sandhi's
+# dotted-path lookup: that one walks nested objects only, never an array.
+fn _gh_pick_asset_url(body, len, asset_pat) {
+    if (body == 0) { return 0; }
+    var assets = bayan_json_v_obj_get_by_cstr(bayan_json_v_parse_buf(body, len), "assets");
+    var n = bayan_json_v_arr_len(assets);
+    var i = 0;
+    while (i < n) {
+        var asset = bayan_json_v_arr_get(assets, i);
+        var name = bayan_json_v_str(bayan_json_v_obj_get_by_cstr(asset, "name"));
+        var url = bayan_json_v_str(bayan_json_v_obj_get_by_cstr(asset, "browser_download_url"));
+        if (name != 0 && url != 0) {
+            if (_glob_match(asset_pat, str_cstr(name)) == 1) { return str_cstr(url); }
+        }
+        i = i + 1;
+    }
+    return 0;
 }
 
-# Resolve a github_release asset to its download URL: query the repo's
-# latest release, walk the assets array, and return the browser_download_url
-# of the first asset whose name matches `asset_pat`. Returns a cstr URL, or
-# 0 (no release / no matching asset / request failed).
+# Resolve a github_release asset to its download URL: query the repo's latest
+# release and pick the matching asset. Returns a cstr URL, or 0 (no release / no
+# matching asset / request failed).
 fn _gh_resolve_asset_url(repo, asset_pat) {
     var hdrs = sandhi_headers_new();
     sandhi_headers_add(hdrs, "User-Agent", "takumi");
@@ -186,27 +196,15 @@ fn _gh_resolve_asset_url(repo, asset_pat) {
     var r = sandhi_http_get_opts(_gh_api_url(repo), hdrs, opts);
     if (r == 0) { return 0; }
     if (sandhi_http_status(r) != 200) { return 0; }
-    var body = sandhi_http_body(r);
-
-    var i = 0;
-    while (i < 1000) {
-        var npath = _gh_json_path(i, "name");
-        if (sandhi_json_has_path(body, npath) == 0) { return 0; }
-        var name = sandhi_json_get_string(body, npath);
-        if (name != 0) {
-            if (_glob_match(asset_pat, name) == 1) {
-                return sandhi_json_get_string(body, _gh_json_path(i, "browser_download_url"));
-            }
-        }
-        i = i + 1;
-    }
-    return 0;
+    return _gh_pick_asset_url(sandhi_http_body(r), sandhi_http_body_len(r), asset_pat);
 }
 
-# Fetch `src` to `dest_path`. The caller verifies the sha256 and extracts.
+# Fetch `src` to `dest_path`. The caller verifies the sha256 and unpacks.
 # Returns 0 on success, or 0 - FETCH_ERR_* (NO_SOURCE for LOCAL kinds, which
-# the caller treats as "nothing to fetch").
-fn fetch_source(src, dest_path) {
+# the caller treats as "nothing to fetch"). `url_out`, if given, receives the URL
+# requested, before any redirect: the recipe's, or the resolved GitHub asset's.
+# unpack_source takes a plain file's name from it.
+fn fetch_source(src, dest_path, url_out = 0) {
     var k = src_kind(src);
     if (k == SRC_KIND_LOCAL) { return 0 - FETCH_ERR_NO_SOURCE; }
     # Use the pure-Cyrius native TLS backend (no libssl/fdlopen dependency;
@@ -218,9 +216,11 @@ fn fetch_source(src, dest_path) {
         # The asset URL comes from the GitHub API JSON — re-validate its scheme
         # (https / loopback) before fetching, like a recipe `url` (SEC-12).
         if (url_has_valid_scheme(url) == 0) { return 0 - FETCH_ERR_HTTP; }
+        if (url_out != 0) { store64(url_out, url); }
         return _sandhi_download_to_file(url, dest_path);
     }
     if (k == SRC_KIND_URL) {
+        if (url_out != 0) { store64(url_out, src_url(src)); }
         return _sandhi_download_to_file(src_url(src), dest_path);
     }
     return 0 - FETCH_ERR_UNSUPPORTED;

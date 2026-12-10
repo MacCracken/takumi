@@ -308,6 +308,242 @@ fn _tb_write(sb, path) {
     return file_write_all(path, str_data(s), str_len(s));
 }
 
+# --- unpack_source: archive or plain file (ADR 0015) ------------------
+
+fn _ups_root() { return "/tmp/takumi-unpack-test"; }
+fn _ups_out() { return "/tmp/takumi-unpack-test/src"; }
+
+fn _ups_rm() {
+    var a = vec_new();
+    vec_push(a, "/bin/rm"); vec_push(a, "-rf"); vec_push(a, _ups_root());
+    return exec_vec(a);
+}
+
+# Put `n` bytes at `data` through unpack_source as a download from `url`, into a
+# fresh source dir. Returns its result.
+fn _ups(data, n, url) {
+    _ups_rm();
+    sys_mkdir(_ups_root(), 0x1FF);
+    var dl = _join2(_ups_root(), "download");
+    if (file_write_all(dl, data, n) != n) { return 0 - 99; }
+    return unpack_source(dl, _ups_out(), url);
+}
+
+# Entries left in the source dir (0 when it was never created).
+fn _ups_count() {
+    if (is_dir(str_from(_ups_out())) == 0) { return 0; }
+    return vec_len(dir_list(str_from(_ups_out())));
+}
+
+# 1 iff `name` in the source dir is a regular file holding exactly these bytes
+# with mode 0644.
+fn _ups_is_file(name, data, n) {
+    var p = _join2(_ups_out(), name);
+    var st = alloc(STAT_BUFSZ);
+    if (sys_lstat(p, st) != 0) { return 0; }
+    if ((load64(st + STAT_MODE) & 0xFFFF) != 0x81A4) { return 0; }   # S_IFREG | 0644
+    if (load64(st + STAT_SIZE) != n) { return 0; }
+    var buf = alloc(n + 8);
+    if (file_read_all(p, buf, n + 8) != n) { return 0; }
+    return memeq(buf, data, n);
+}
+
+fn test_unpack_source() {
+    var rel = "https://github.com/o/r/releases/download/0.7.4/shakti-0.7.4-x86_64-linux";
+
+    # A stand-in ELF: the magic, then bytes that cover every value, NUL included.
+    var elf = alloc(5000);
+    var i = 0;
+    while (i < 5000) { store8(elf + i, (i * 7) & 0xFF); i = i + 1; }
+    store8(elf, 0x7F); store8(elf + 1, 69); store8(elf + 2, 76); store8(elf + 3, 70);
+
+    var pem = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+
+    # One-entry tar, and the same gzipped.
+    var tsb = str_builder_new();
+    _tb_emit_file(tsb, "pkg-1.0/f.txt", 48, 600, elf);
+    _tb_emit_file(tsb, "pkg-1.0/g.txt", 48, 2, "hi");
+    _tb_terminator(tsb);
+    var ts = str_builder_build(tsb);
+    var tar = str_data(ts);
+    var tn = str_len(ts);
+    var gcap = tn + 1024;
+    var gz = alloc(gcap);
+    var gn = gzip_compress(tar, tn, gz, gcap);
+    assert(gn > 64, "unpack: gzip fixture built");
+
+    test_group("unpack_source: a plain ELF lands under its own name");
+    assert_eq(_ups(elf, 5000, rel), 0, "ELF -> 0");
+    assert_eq(_ups_is_file("shakti-0.7.4-x86_64-linux", elf, 5000), 1, "same bytes, mode 0644");
+    assert_eq(_ups_count(), 1, "nothing else in the source dir");
+
+    test_group("unpack_source: a plain text file");
+    assert_eq(_ups(pem, strlen(pem), "https://curl.se/ca/cacert-2026-03-19.pem"), 0, ".pem -> 0");
+    assert_eq(_ups_is_file("cacert-2026-03-19.pem", pem, strlen(pem)), 1, "same bytes, mode 0644");
+    # Over one tar block, so the header check runs on real text.
+    var txt = alloc(1300);
+    i = 0;
+    while (i < 1300) { store8(txt + i, 32 + (i % 90)); i = i + 1; }
+    assert_eq(_ups(txt, 1300, "https://example.com/data.txt"), 0, "1300-byte text -> 0");
+    assert_eq(_ups_is_file("data.txt", txt, 1300), 1, "same bytes, mode 0644");
+    # The URL's query and fragment are not part of the name.
+    assert_eq(_ups(pem, strlen(pem), "https://e.com/a/b.pem?x=/y.tar.gz#z/w.zip"), 0, "query + fragment -> 0");
+    assert_eq(_ups_is_file("b.pem", pem, strlen(pem)), 1, "name stops at '?'");
+
+    test_group("unpack_source: an image that starts with zeros is a file, not an empty tar");
+    var img = alloc(4096);
+    store8(img + 4000, 1);
+    assert_eq(_ups(img, 4096, "https://example.com/disk.img"), 0, ".img -> 0");
+    assert_eq(_ups_is_file("disk.img", img, 4096), 1, "image copied whole");
+
+    test_group("unpack_source: archives are still extracted");
+    assert_eq(_ups(gz, gn, "https://example.com/pkg-1.0.tar.gz"), 0, ".tar.gz -> 0");
+    assert_eq(sys_access("/tmp/takumi-unpack-test/src/pkg-1.0/f.txt", 0), 0, "entry extracted");
+    # Contents decide when the name says nothing, or names a plain file.
+    assert_eq(_ups(gz, gn, rel), 0, "gzip under a plain name -> 0");
+    assert_eq(sys_access("/tmp/takumi-unpack-test/src/pkg-1.0/g.txt", 0), 0, "extracted, not copied");
+    assert_eq(_ups(tar, tn, "https://example.com/download"), 0, "tar under a plain name -> 0");
+    assert_eq(sys_access("/tmp/takumi-unpack-test/src/pkg-1.0/g.txt", 0), 0, "extracted, not copied");
+    # An archive's own name is never used, so it needn't be a safe one.
+    assert_eq(_ups(gz, gn, "https://example.com/get/%2e%2e?f=1"), 0, "archive under an unsafe name -> 0");
+    assert_eq(_ups_count(), 1, "only the extracted tree");
+
+    test_group("unpack_source: a corrupt gzip fails, whatever its name");
+    var bad = alloc(gn);
+    memcpy(bad, gz, gn);
+    store8(bad + gn / 2, (load8(bad + gn / 2) & 0xFF) ^ 0xFF);
+    assert(_ups(bad, gn, "https://example.com/pkg-1.0.tar.gz") < 0, "damaged body, archive name -> error");
+    assert_eq(_ups_count(), 0, "nothing extracted or copied");
+    assert(_ups(bad, gn, rel) < 0, "damaged body, plain name -> error");
+    assert_eq(_ups_count(), 0, "not accepted as a plain file");
+    assert_eq(_ups(gz, gn / 2, rel), 0 - SRC_ERR_DECOMPRESS, "cut in half, plain name -> DECOMPRESS");
+    assert_eq(_ups_count(), 0, "not accepted as a plain file");
+    # Damaged magic: the contents no longer say gzip, but the name does.
+    memcpy(bad, gz, gn);
+    store8(bad, 0);
+    assert_eq(_ups(bad, gn, "https://example.com/pkg-1.0.tar.gz"), 0 - SRC_ERR_BAD_MAGIC, "damaged magic -> BAD_MAGIC");
+    assert_eq(_ups(bad, gn, "https://example.com/PKG-1.0.TGZ?dl=1"), 0 - SRC_ERR_BAD_MAGIC, "case and query don't hide the name");
+    assert_eq(_ups(bad, gn, "https://sf.net/p/files/zip30.tar.gz/download"), 0 - SRC_ERR_BAD_MAGIC, "nor does a trailing /download");
+    assert_eq(_ups_count(), 0, "nothing copied");
+
+    test_group("unpack_source: a truncated tar fails, whatever its name");
+    # Layout: header, 600 bytes in 2 blocks, header, 2 bytes in 1 block, terminator.
+    assert_eq(_ups(tar, 1000, rel), 0 - SRC_ERR_TRUNCATED, "cut in the first file's data");
+    assert_eq(_ups_count(), 0, "not accepted as a plain file");
+    assert_eq(_ups(tar, 1536 + 300, rel), 0 - SRC_ERR_TRUNCATED, "cut in the second header");
+    assert_eq(_ups(tar, 2048 + 100, rel), 0 - SRC_ERR_TRUNCATED, "cut in the last file's padding");
+    # Under one block there is no checksum left to test: only the name can tell.
+    assert_eq(_ups(tar, 300, "https://example.com/pkg-1.0.tar"), 0 - SRC_ERR_BAD_MAGIC, "cut in the first header");
+    assert_eq(_ups_count(), 0, "not accepted as a plain file");
+    # A damaged header checksum leaves the ustar magic.
+    var btar = alloc(tn);
+    memcpy(btar, tar, tn);
+    store8(btar + 20, 65);
+    assert_eq(_ups(btar, tn, rel), 0 - SRC_ERR_BAD_MAGIC, "damaged first header, plain name -> BAD_MAGIC");
+    assert_eq(_ups_count(), 0, "not accepted as a plain file");
+
+    test_group("unpack_source: archive formats takumi can't unpack are refused");
+    assert_eq(_ups(elf, 5000, "https://example.com/fmt-12.2.0.zip"), 0 - SRC_ERR_BAD_MAGIC, ".zip -> refused");
+    assert_eq(_ups(elf, 5000, "https://example.com/x.tar.lz"), 0 - SRC_ERR_BAD_MAGIC, ".tar.lz -> refused");
+    # Packages a recipe installs or unpacks itself are files.
+    assert_eq(_ups(elf, 5000, "https://example.com/v-stable_7.9-1_amd64.deb"), 0, ".deb -> file");
+    # Only the path counts, not the host.
+    assert_eq(_ups(elf, 5000, "https://get.example.zip/tool"), 0, "a .zip host is not an archive name");
+
+    test_group("unpack_source: hostile file names are refused");
+    var long = str_builder_new();
+    str_builder_add_cstr(long, "https://e.com/");
+    i = 0;
+    while (i < 256) { str_builder_add_cstr(long, "a"); i = i + 1; }
+    var hostile = vec_new();
+    vec_push(hostile, "https://e.com/..");
+    vec_push(hostile, "https://e.com/.");
+    vec_push(hostile, "https://e.com/a/../..");
+    vec_push(hostile, "https://e.com/%2e%2e%2fescape");
+    vec_push(hostile, "https://e.com/..%2Fescape");
+    vec_push(hostile, "https://e.com/..\\escape");
+    vec_push(hostile, "https://e.com/.bashrc");
+    vec_push(hostile, "https://e.com/-rf");
+    vec_push(hostile, "https://e.com/~root");
+    vec_push(hostile, "https://e.com/a$(id)");
+    vec_push(hostile, "https://e.com/a;id");
+    vec_push(hostile, "https://e.com/a b");
+    vec_push(hostile, "https://e.com/a\nb");
+    vec_push(hostile, "https://e.com/dir/");
+    vec_push(hostile, "https://e.com/");
+    vec_push(hostile, "https://e.com");
+    vec_push(hostile, "https://e.com?f=/name");
+    vec_push(hostile, "");
+    vec_push(hostile, str_cstr(str_builder_build(long)));
+    i = 0;
+    while (i < vec_len(hostile)) {
+        assert_eq(_ups(pem, strlen(pem), vec_get(hostile, i)), 0 - SRC_ERR_BAD_NAME, vec_get(hostile, i));
+        assert_eq(_ups_count(), 0, "nothing written");
+        i = i + 1;
+    }
+    assert(sys_access("/tmp/takumi-unpack-test/escape", 0) != 0, "nothing written outside the source dir");
+    assert(streq(_src_file_name("https://e.com/x/lib_c++-1.0~rc1.so"), "lib_c++-1.0~rc1.so"), "ordinary punctuation is fine");
+
+    test_group("unpack_source: an existing name is never overwritten or followed");
+    _ups_rm();
+    sys_mkdir(_ups_root(), 0x1FF);
+    sys_mkdir(_ups_out(), 0x1FF);
+    var victim = "/tmp/takumi-unpack-test/victim";
+    assert_eq(file_write_all(victim, "keep", 4), 4, "write victim");
+    assert_eq(sys_symlink(victim, "/tmp/takumi-unpack-test/src/tool"), 0, "plant a link");
+    assert_eq(file_write_all("/tmp/takumi-unpack-test/download", pem, strlen(pem)), strlen(pem), "write download");
+    assert_eq(unpack_source("/tmp/takumi-unpack-test/download", _ups_out(), "https://e.com/tool"), 0 - SRC_ERR_WRITE, "planted link -> WRITE");
+    var vb = alloc(16);
+    assert_eq(file_read_all(victim, vb, 16), 4, "link target untouched");
+
+    test_group("unpack_source: size limits");
+    assert_eq(_ups("", 0, rel), 0 - SRC_ERR_OPEN, "empty download -> OPEN");
+    assert_eq(_ups_count(), 0, "nothing written");
+    var big = vec_new();
+    vec_push(big, "/bin/sh"); vec_push(big, "-c");
+    vec_push(big, "truncate -s 268435457 /tmp/takumi-unpack-test/download");
+    assert_eq(exec_vec(big), 0, "make a 256 MiB + 1 sparse file");
+    assert_eq(unpack_source("/tmp/takumi-unpack-test/download", _ups_out(), rel), 0 - SRC_ERR_TOO_LARGE, "over the cap -> TOO_LARGE");
+    assert_eq(_ups_count(), 0, "nothing written");
+
+    test_group("src_err_text: every code has its own text");
+    i = 1;
+    while (i <= SRC_ERR_BAD_NAME) {
+        assert(streq(src_err_text(i), "unknown error") == 0, "code has a text");
+        i = i + 1;
+    }
+    assert(streq(src_err_text(99), "unknown error") == 1, "unknown code -> fallback");
+
+    test_group("build: cwd + staging for a plain-file source");
+    _ups_rm();
+    var upkg = pkg_new("tool", "1.0", "d", "MIT", vec_new(), 1, "x86_64");
+    var ubld = bld_new(0, 0, 0, "BIN=$(find . -maxdepth 1 -type f -name 'tool-*')\ninstall -Dm4755 \"$BIN\" $PKG/usr/bin/tool", 0, 0);
+    var udep = dep_new(vec_new(), vec_new());
+    var usec = sec_new(vec_new(), 0, 0);
+    var urec = recipe_new(upkg, src_new("https://e.com/tool-1.0", "", vec_new()), udep, ubld, usec);
+    var uctx = stage_build_dirs(_ups_root(), "/tmp/takumi-unpack-test/out", "tool", 0, urec);
+    var udl = "/tmp/takumi-unpack-test/tool/build/download";
+    assert_eq(file_write_all(udl, elf, 5000), 5000, "write download");
+    assert_eq(unpack_source(udl, bcx_source_dir(uctx), "https://e.com/tool-1.0"), 0, "plain source placed");
+    assert(streq(_build_cwd(uctx), bcx_source_dir(uctx)), "cwd is the dir holding the file");
+    var ue = exec_build(uctx, 1000, sbcfg_new(0, 0, 0, 0, SANDBOX_TIMEOUT_MS));
+    assert_eq(ble_status(ue), BS_COMPLETE, "install step finds the file");
+    var ust = alloc(STAT_BUFSZ);
+    assert_eq(sys_lstat("/tmp/takumi-unpack-test/tool/pkg/usr/bin/tool", ust), 0, "installed");
+    assert_eq(load64(ust + STAT_MODE) & 0xFFF, 0x9ED, "installed mode is 4755");
+    # The next build of the same package starts from an empty source dir.
+    uctx = stage_build_dirs(_ups_root(), "/tmp/takumi-unpack-test/out", "tool", 0, urec);
+    assert_eq(vec_len(dir_list(str_from(bcx_source_dir(uctx)))), 0, "restaging empties src/");
+    assert_eq(unpack_source(udl, bcx_source_dir(uctx), "https://e.com/tool-1.1"), 0, "a second build can place its file");
+    # A LOCAL recipe's src/ is the operator's, so it stays.
+    var lrec = recipe_new(upkg, src_new_local(vec_new()), udep, ubld, usec);
+    uctx = stage_build_dirs(_ups_root(), "/tmp/takumi-unpack-test/out", "tool", 0, lrec);
+    assert_eq(vec_len(dir_list(str_from(bcx_source_dir(uctx)))), 1, "LOCAL keeps a hand-staged src/");
+
+    _ups_rm();
+    return 0;
+}
+
 fn main() {
     alloc_init();
 
@@ -2441,6 +2677,8 @@ fn main() {
     sys_unlink(xarc);
     sys_unlink("/tmp/takumi-extract.tar.gz");
 
+    test_unpack_source();
+
     test_group("verify_source_hash");
     var vpath = "/tmp/takumi-verify.bin";
     sys_unlink(vpath);
@@ -2477,10 +2715,29 @@ fn main() {
       bld_new(0, 0, 0, 0, 0, 0), sec_new(vec_new(), 0, 0));
     assert_eq(fetch_source(recipe_source(fl_dummy), "/tmp/takumi-nofetch"), 0 - FETCH_ERR_NO_SOURCE, "LOCAL -> NO_SOURCE");
 
-    test_group("fetch: github API URL + JSON path builders");
+    test_group("fetch: github API URL");
     assert(streq(_gh_api_url("MacCracken/patra"), "https://api.github.com/repos/MacCracken/patra/releases/latest"), "api url");
-    assert(streq(_gh_json_path(0, "name"), "assets.0.name"), "json path [0].name");
-    assert(streq(_gh_json_path(3, "browser_download_url"), "assets.3.browser_download_url"), "json path [3].url");
+
+    test_group("fetch: picking a release asset from GitHub's answer");
+    # Trimmed from a real releases/latest answer: the release and the uploader
+    # have their own "name" / "url" fields, and the x86_64 asset isn't first.
+    var ghb = str_builder_new();
+    str_builder_add_cstr(ghb, "{\"name\":\"tool-9.9-x86_64-linux\",\"tag_name\":\"1.2.2\",\"assets\":[");
+    str_builder_add_cstr(ghb, "{\"name\":\"tool-1.2.2-aarch64-linux\",\"uploader\":{\"name\":\"tool-x-x86_64-linux\"},\"browser_download_url\":\"https://github.com/o/tool/releases/download/1.2.2/tool-1.2.2-aarch64-linux\"},");
+    str_builder_add_cstr(ghb, "{\"name\":\"tool-1.2.2-x86_64-linux\",\"browser_download_url\":\"https://github.com/o/tool/releases/download/1.2.2/tool-1.2.2-x86_64-linux\"},");
+    str_builder_add_cstr(ghb, "{\"name\":\"evil\",\"browser_download_url\":\"https://github.com/o/tool/releases/download/1.2.2/..%2f..%2fevil\"},");
+    str_builder_add_cstr(ghb, "{\"name\":\"nourl\"},17]}");
+    var gh = str_cstr(str_builder_build(ghb));
+    var ghu = _gh_pick_asset_url(gh, strlen(gh), "tool-*-x86_64-linux");
+    assert(ghu != 0, "asset found");
+    assert(streq(ghu, "https://github.com/o/tool/releases/download/1.2.2/tool-1.2.2-x86_64-linux"), "its own URL, not the first asset's");
+    assert(streq(_src_file_name(ghu), "tool-1.2.2-x86_64-linux"), "the file name is the asset's");
+    assert_eq(_gh_pick_asset_url(gh, strlen(gh), "source"), 0, "no such asset -> 0");
+    assert_eq(_gh_pick_asset_url(gh, strlen(gh), "nourl"), 0, "asset without a URL -> 0");
+    assert_eq(_src_file_name(_gh_pick_asset_url(gh, strlen(gh), "evil")), 0, "hostile asset URL gives no file name");
+    assert_eq(_gh_pick_asset_url("{\"message\":\"Not Found\"}", 23, "*"), 0, "no assets -> 0");
+    assert_eq(_gh_pick_asset_url("<html>", 6, "*"), 0, "not JSON -> 0");
+    assert_eq(_gh_pick_asset_url(0, 0, "*"), 0, "no body -> 0");
 
     # ===================================================================
     # src/build.cyr — build execution (hermetic, trivial shell steps).

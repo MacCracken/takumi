@@ -65,8 +65,9 @@ See [ADR 0003](../adr/0003-cli-surface.md).
 2. Validate: BuildRecipe -> Result<warnings> (reject malformed early)
 3. Resolve:  [package names] -> topological build order (Kahn's algorithm)
 4. Source:   fetch_source (HTTPS via sandhi, src/fetch.cyr) -> verify_source_hash
-             (SHA-256 vs recipe) -> extract_archive (.tar/.gz/.xz/.bz2,
-             path-traversal-guarded) -> source tree (src/source.cyr)
+             (SHA-256 vs recipe) -> unpack_source: extract_archive's extractor
+             (.tar/.gz/.xz/.bz2/.zst, path-traversal-guarded), or a copy if the
+             source is a plain file -> source tree (src/source.cyr)
 4b. Patch:   apply_patches applies source.patches to the extracted root via
              `patch -p1` (src/build.cyr), after extract, before build
 5. Build:    exec_build runs [build] steps via /bin/sh -c (unprivileged) -> fake-root (src/build.cyr)
@@ -102,6 +103,13 @@ path-traversal guard ([ADR 0009](../adr/0009-pax-extended-headers.md)). The full
 real-world matrix is covered: ustar + v7 + PAX + GNU, across gz/xz/bz2. The
 extraction safety model is in
 [ADR 0002](../adr/0002-source-extraction-safety.md).
+
+The build calls `unpack_source(path, dest, url)`, which first decides whether the
+source is an archive at all. It is a plain file (a released binary, a `.pem`) only
+if neither the URL's path nor the file's first block says "archive"; it is then
+copied into the source dir under the URL's last path segment, mode 0644. Anything
+that looks like an archive must extract, so a damaged one fails the build
+([ADR 0015](../adr/0015-plain-file-sources.md)).
 
 ### Build execution (`src/build.cyr`)
 

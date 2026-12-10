@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A source can be one plain file, not only an archive**: a released binary
+  (`shakti-0.7.4-x86_64-linux`) or a data file (`cacert-2026-03-19.pem`). After the sha256 check it
+  is copied into the build's source directory under the name at the end of its URL, mode 0644, and
+  the build steps start beside it. Until now every such recipe failed with "source extract failed".
+  New `unpack_source` in `src/source.cyr`; the rule is in
+  [ADR 0015](docs/adr/0015-plain-file-sources.md).
+  - It is a plain file only if neither its name nor its contents say "archive". A damaged or
+    truncated archive still fails, and so does a `.zip`, which takumi cannot unpack.
+  - The file name must be letters, digits and `. _ - + ~`, starting with a letter, digit or `_`.
+    Anything else fails the build: a GitHub asset's name is not covered by the sha256.
+  - The 256 MiB cap applies, as it does to archives.
+- **A failed unpack says why**, on a line under "build: source extract failed".
+
+### Fixed
+
+- **`github_release` sources never downloaded.** The asset lookup asked sandhi for the path
+  `assets.0.name`, but sandhi's lookup walks nested objects only, never an array, so it found no asset
+  and the build stopped with "source fetch failed". The 1.1.3 binary and an earlier 1.1.0 one
+  both fail this way, and sandhi has never documented arrays, so it was probably so since 0.9.2. The
+  release is now read with bayan's JSON parser (`_gh_pick_asset_url`, `src/fetch.cyr`). `_gh_json_path`, which
+  built that path, is gone.
+- **The source directory is emptied before each build.** It used to keep the last build's source, so a
+  rebuild could start in the wrong directory, fail on a symlink that was already there, or install an
+  older file that matched the same pattern. A `local = true` recipe keeps its directory, because takumi
+  never fills that one.
+- **An uncompressed tar cut inside a header is now an error.** It used to extract with its later
+  entries missing.
+
+### Verification
+
+- `cyrius test`: 879 → **998 passed, 0 failed**. 877 of the 879 are unchanged. The other two checked
+  the `assets.0.name` path itself; they are replaced by tests of the asset lookup.
+- `scripts/integration.sh`: 29 → 34 checks, plus the optional local zugot sweep, all passing. The new
+  ones build a plain-file source over loopback, twice, and check that one with the wrong sha256 never
+  reaches the source directory.
+- Real builds of zugot's `shakti` and `ca-certificates`: both fail at 1.1.3 and now build. The
+  packaged files hash to the recipes' `sha256`, a rebuild is byte-identical, and shakti is mode 4755 in
+  the staged tree.
+- ⚠ The `.ark` file does not carry that mode. Format v1 has no field for it, for any package
+  ([roadmap](docs/development/roadmap.md)).
+- Extraction speed is unchanged: `extract_tar_gz_10x400` 239.8 → 238.8 µs, `extract_tar_xz_10x400`
+  275.0 → 271.0 µs.
+
 ## [1.1.3] - 2026-12-10
 
 ### Changed

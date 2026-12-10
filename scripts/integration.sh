@@ -105,6 +105,51 @@ else
   echo "== loopback fetch test skipped (needs python3 + tar) =="
 fi
 
+# A source that is one plain file, not an archive (ADR 0015): it must land in the
+# source dir under the name in the URL, so the install step can find it, and an
+# unverified one must never land there. Needs python3; skipped otherwise.
+if command -v python3 >/dev/null 2>&1; then
+  echo "== build --execute with a plain-file source (loopback) =="
+  SRV=/tmp/takumi-it-fsrv; REC=/tmp/takumi-it-frec
+  rm -rf "$SRV" "$REC" /tmp/takumi-build; mkdir -p "$SRV" "$REC"
+  printf '#!/bin/sh\necho plain-file-demo\n' > "$SRV/tool-1.0-x86_64-linux"
+  SHA=$(sha256sum "$SRV/tool-1.0-x86_64-linux" | cut -d' ' -f1)
+  plain_recipe() { # <sha256>
+    echo '[package]'; echo 'name = "tool"'; echo 'version = "1.0"'
+    echo 'description = "plain file demo"'; echo 'license = "MIT"'; echo
+    echo '[source]'; echo 'url = "http://127.0.0.1:8098/tool-1.0-x86_64-linux"'
+    echo "sha256 = \"$1\""; echo
+    echo '[build]'
+    echo 'install = "install -Dm4755 $(find . -maxdepth 1 -type f -name tool-*-x86_64-linux) $PKG/usr/bin/tool"'
+  }
+  plain_recipe "$SHA" > "$REC/tool.cyml"
+  python3 -m http.server 8098 --directory "$SRV" >/dev/null 2>&1 &
+  SRVPID=$!
+  sleep 1
+  "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (plain file)" 0 $?
+  "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (plain file, rebuilt)" 0 $?
+  INST=/tmp/takumi-build/tool/pkg/usr/bin/tool
+  if [ -n "$(arkpath tool)" ] && [ "$(stat -c %a "$INST" 2>/dev/null)" = 4755 ] \
+     && cmp -s "$INST" "$SRV/tool-1.0-x86_64-linux"; then
+    echo "  ok   file found by name, installed 4755, packaged"
+  else
+    echo "  FAIL plain-file build did not install the file"
+    fails=$((fails + 1))
+  fi
+  plain_recipe "$(printf '0%.0s' {1..64})" > "$REC/tool.cyml"
+  "$BIN" build "$REC" --execute >/dev/null 2>&1; check "plain file with the wrong sha256" 1 $?
+  if [ -d /tmp/takumi-build/tool/src ] && [ -z "$(ls -A /tmp/takumi-build/tool/src)" ]; then
+    echo "  ok   the unverified file never reached the source dir"
+  else
+    echo "  FAIL an unverified file reached the source dir"
+    fails=$((fails + 1))
+  fi
+  kill "$SRVPID" 2>/dev/null
+  rm -rf "$SRV" "$REC" /tmp/takumi-build
+else
+  echo "== plain-file test skipped (needs python3) =="
+fi
+
 # Patch application end to end: fetch -> verify -> extract -> APPLY PATCH ->
 # build -> package, with a real unified diff (system `diff`). Needs python3 +
 # tar + diff; skipped otherwise.

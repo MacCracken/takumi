@@ -110,7 +110,8 @@ fn _build_wrap(step, cwd, prelude) {
 # root, and tarballs conventionally unpack to a single top-level directory
 # (e.g. `hello-2.12.1/`). So if the source dir holds exactly one entry and it
 # is a directory, descend into it; otherwise (no source, multiple top-level
-# entries, or a non-dir) use the source dir, falling back to the build dir.
+# entries, or a non-dir) use the source dir, falling back to the build dir. A
+# plain-file source is the non-dir case: steps run right beside the file.
 fn _build_cwd(ctx) {
     var sd = bcx_source_dir(ctx);
     if (sd == 0) { return bcx_build_dir(ctx); }
@@ -140,7 +141,11 @@ fn _run_step(ctx, step, cwd, cfg) {
 }
 
 # Stage build_root/<pkg>/{src,build,pkg}. The fake-root `pkg/` is emptied
-# first (best-effort) so create_file_list sees only this build's output.
+# first (best-effort) so create_file_list sees only this build's output, and so
+# is `src/`: a source left by an earlier build would change _build_cwd's answer
+# and could be what `find . -name 'foo-*'` picks up. A LOCAL recipe keeps its
+# `src/`, since takumi never fills that one: whatever is there was put there by
+# hand (ADR 0005).
 # Returns a BuildContext, or 0 on mkdir failure.
 fn stage_build_dirs(build_root, output_dir, pkg, arch, recipe) {
     var base = _join2(build_root, pkg);
@@ -152,6 +157,7 @@ fn stage_build_dirs(build_root, output_dir, pkg, arch, recipe) {
     vec_push(rmargs, "/bin/rm");
     vec_push(rmargs, "-rf");
     vec_push(rmargs, pkgdir);
+    if (src_kind(recipe_source(recipe)) != SRC_KIND_LOCAL) { vec_push(rmargs, src); }
     exec_vec(rmargs);
 
     if (_mkdir_p(base) != 0) { return 0; }

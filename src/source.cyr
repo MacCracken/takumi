@@ -1,9 +1,13 @@
-# takumi — source acquisition: integrity verification + archive extraction.
+# takumi — source acquisition: integrity verification + unpacking.
 #
-# Two responsibilities, both run before a recipe's build phase:
-#   1. verify_source_hash — confirm a downloaded/staged tarball matches the
+# Three responsibilities, all run before a recipe's build phase:
+#   1. verify_source_hash — confirm a downloaded/staged source matches the
 #      recipe's declared SHA-256 before anything touches it.
-#   2. extract_archive    — unpack a source archive into a scratch dir via
+#   2. unpack_source      — decide whether that source is an archive. An archive
+#      goes to the extractor; a single file (a released binary, a .pem) is
+#      copied into the source dir under its own name. The rule, and why a
+#      damaged archive can't pass as a file: docs/adr/0015-plain-file-sources.md.
+#   3. extract_archive    — unpack a source archive into a scratch dir via
 #      sankoch's shared tar cursor (tar_open_auto → tar_next), providing only
 #      the filesystem sink + takumi's stricter absolute-symlink policy.
 #
@@ -21,7 +25,7 @@
 # type or unsafe path aborts the whole extraction before a byte is written.
 
 # Error codes (bare variants fold to const ints, per repo convention).
-# extract_archive returns 0 on success or `0 - SRC_ERR_*`.
+# extract_archive and unpack_source return 0 on success or `0 - SRC_ERR_*`.
 enum SrcErr {
     SRC_ERR_OPEN = 1;        # cannot open / stat / short read
     SRC_ERR_TOO_LARGE = 2;   # archive or gunzip output exceeds the cap
@@ -32,6 +36,22 @@ enum SrcErr {
     SRC_ERR_UNSUPPORTED = 7; # typeflag outside {regular,dir,symlink,PAX x/g,GNU L/K}
     SRC_ERR_UNSAFE_PATH = 8; # path-traversal guard tripped
     SRC_ERR_WRITE = 9;       # mkdir / write / symlink syscall failed
+    SRC_ERR_BAD_NAME = 10;   # plain file whose URL gives no safe file name
+}
+
+# One line saying what went wrong, for the build log. `code` is a SRC_ERR_*.
+fn src_err_text(code) {
+    if (code == SRC_ERR_OPEN) { return "the downloaded file is empty or cannot be read"; }
+    if (code == SRC_ERR_TOO_LARGE) { return "the source is larger than 256 MiB"; }
+    if (code == SRC_ERR_BAD_MAGIC) { return "not a tar archive, or its first header is damaged"; }
+    if (code == SRC_ERR_DECOMPRESS) { return "decompression failed (damaged, truncated or too large)"; }
+    if (code == SRC_ERR_TRUNCATED) { return "the archive is truncated"; }
+    if (code == SRC_ERR_BAD_HEADER) { return "the archive has a damaged header"; }
+    if (code == SRC_ERR_UNSUPPORTED) { return "the archive holds an unsupported entry type"; }
+    if (code == SRC_ERR_UNSAFE_PATH) { return "the archive holds an unsafe path or link"; }
+    if (code == SRC_ERR_WRITE) { return "cannot write to the source directory"; }
+    if (code == SRC_ERR_BAD_NAME) { return "the source URL does not end in a safe file name"; }
+    return "unknown error";
 }
 
 # Max archive / decompressed size. Kept at the allocator ceiling (lib/alloc.cyr
@@ -117,26 +137,227 @@ fn _set_mtime(path, secs) {
     return 0;
 }
 
-# --- public: extraction -----------------------------------------------
-
-# Extract a `.tar` or `.tar.gz` at `archive_path_cstr` into
-# `dest_dir_cstr` (created if absent). Returns 0 or `0 - SRC_ERR_*`.
-# Fail-closed: aborts before writing any entry that fails a guard.
-fn extract_archive(archive_path_cstr, dest_dir_cstr) {
-    # 1. Read the whole archive into memory (size via lstat; capped).
+# Read the whole file at `path_cstr` into memory (size via lstat; capped at
+# SRC_MAX_BYTES). Stores the buffer and its size through `buf_out` / `size_out`.
+# Returns 0 or `0 - SRC_ERR_*`.
+fn _src_read(path_cstr, buf_out, size_out) {
     var st = alloc(STAT_BUFSZ);
-    if (sys_lstat(archive_path_cstr, st) != 0) { return 0 - SRC_ERR_OPEN; }
+    if (sys_lstat(path_cstr, st) != 0) { return 0 - SRC_ERR_OPEN; }
     var sz = load64(st + STAT_SIZE);
     if (sz <= 0) { return 0 - SRC_ERR_OPEN; }
     if (sz > SRC_MAX_BYTES) { return 0 - SRC_ERR_TOO_LARGE; }
     var raw = alloc(sz);
     if (raw == 0) { return 0 - SRC_ERR_TOO_LARGE; }
-    if (file_read_all(archive_path_cstr, raw, sz) != sz) { return 0 - SRC_ERR_OPEN; }
+    if (file_read_all(path_cstr, raw, sz) != sz) { return 0 - SRC_ERR_OPEN; }
+    store64(buf_out, raw);
+    store64(size_out, sz);
+    return 0;
+}
 
-    # 2. Ensure the destination exists.
+# --- archive or plain file? -------------------------------------------
+#
+# A source is a plain file only if NOTHING about it says "archive": not its
+# name, not its contents. Either sign sends it to the extractor, whose errors
+# are final — unpack_source never falls back to a plain file after a failed
+# extraction. Both signs are needed. Contents alone would accept an archive
+# whose first bytes are damaged; the name alone would miss the archives behind
+# an uninformative URL (sourceforge's `…/zip30.tar.gz/download`).
+
+# Compression magic: the same bytes sankoch's tar_open_auto sniffs. Keep them
+# equal — anything the extractor would decompress must count as an archive here.
+fn _src_has_envelope(raw, sz) {
+    if (sz < 4) { return 0; }
+    var b0 = load8(raw) & 0xFF;
+    var b1 = load8(raw + 1) & 0xFF;
+    var b2 = load8(raw + 2) & 0xFF;
+    var b3 = load8(raw + 3) & 0xFF;
+    if (b0 == 0x1F && b1 == 0x8B) { return 1; }                               # gzip
+    if (b0 == 0x42 && b1 == 0x5A && b2 == 0x68) { return 1; }                 # bzip2
+    if (b0 == 0xFD && b1 == 0x37 && b2 == 0x7A) { return 1; }                 # xz
+    if (b0 == 0x28 && b1 == 0xB5 && b2 == 0x2F && b3 == 0xFD) { return 1; }   # zstd
+    return 0;
+}
+
+# Does the first block read as a tar header? Either the `ustar` magic, which
+# also catches a header whose checksum is damaged, or a valid header checksum,
+# which catches magic-less v7 tars. Leading zero blocks are not a sign: an empty
+# tar starts that way, but so does a disk image.
+fn _src_has_tar_header(raw, sz) {
+    if (sz < 512) { return 0; }
+    if (memeq(raw + 257, "ustar", 5) == 1) { return 1; }
+    var cur = tar_open(raw, sz);
+    if (cur == 0) { return 1; }                          # out of memory: the extractor fails too
+    var r = tar_next(cur);
+    if (r == 0) { return 0; }
+    if (r == 0 - TAR_ERR_BAD_HEADER) { return 0; }
+    return 1;
+}
+
+# Case-insensitive: does the `n`-byte segment at `seg` end in `suffix` (lower case)?
+fn _src_seg_ends(seg, n, suffix) {
+    var m = strlen(suffix);
+    if (n < m) { return 0; }
+    var i = 0;
+    while (i < m) {
+        var c = load8(seg + n - m + i) & 0xFF;
+        if (c >= 65 && c <= 90) { c = c + 32; }
+        if (c != (load8(suffix + i) & 0xFF)) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+# Does this path segment name an archive or a compressed file? The list is wider
+# than what the extractor can unpack (zip, lzip, …) on purpose: those must be
+# refused, not handed to the recipe as if they were the program. Formats that
+# are installed or unpacked by the recipe itself (.deb, .jar, .run) are files.
+fn _src_seg_is_archive(seg, n) {
+    var sfx = vec_new();
+    vec_push(sfx, ".tar"); vec_push(sfx, ".gz"); vec_push(sfx, ".tgz");
+    vec_push(sfx, ".xz"); vec_push(sfx, ".txz"); vec_push(sfx, ".bz2");
+    vec_push(sfx, ".tbz"); vec_push(sfx, ".tbz2"); vec_push(sfx, ".zst");
+    vec_push(sfx, ".tzst"); vec_push(sfx, ".lz"); vec_push(sfx, ".tlz");
+    vec_push(sfx, ".lzma"); vec_push(sfx, ".lz4"); vec_push(sfx, ".z");
+    vec_push(sfx, ".zip"); vec_push(sfx, ".7z"); vec_push(sfx, ".rar");
+    var i = 0;
+    while (i < vec_len(sfx)) {
+        if (_src_seg_ends(seg, n, vec_get(sfx, i)) == 1) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Offset of the path in `url`: the '/' after `scheme://host`, or the end of the
+# string when there is none. The host is skipped so `example.zip` can't count.
+fn _url_path_start(url) {
+    var n = strlen(url);
+    var i = 0;
+    var j = 0;
+    while (j + 2 < n) {
+        if (memeq(url + j, "://", 3) == 1) { i = j + 3; break; }
+        j = j + 1;
+    }
+    while (i < n && load8(url + i) != 47) { i = i + 1; }
+    return i;
+}
+
+# Offset just past the path: the first '?' or '#', or the end of the string.
+fn _url_path_end(url) {
+    var i = 0;
+    while (load8(url + i) != 0) {
+        var c = load8(url + i) & 0xFF;
+        if (c == 63 || c == 35) { return i; }
+        i = i + 1;
+    }
+    return i;
+}
+
+# Does any path segment of `url` name an archive? Every segment, not only the
+# last, so `…/zip30.tar.gz/download` still says what it is.
+fn _src_url_names_archive(url) {
+    var end = _url_path_end(url);
+    var i = _url_path_start(url);
+    while (i < end) {
+        var start = i + 1;                                # past the '/'
+        i = start;
+        while (i < end && load8(url + i) != 47) { i = i + 1; }
+        if (i > start && _src_seg_is_archive(url + start, i - start) == 1) { return 1; }
+    }
+    return 0;
+}
+
+# 1 if the source must go to the extractor, 0 if it is a plain file.
+fn _src_is_archive(raw, sz, url) {
+    if (_src_url_names_archive(url) == 1) { return 1; }
+    if (_src_has_envelope(raw, sz) == 1) { return 1; }
+    return _src_has_tar_header(raw, sz);
+}
+
+# --- plain files ------------------------------------------------------
+
+# The file name a plain source gets: the last path segment of `url`, or 0 if it
+# is not safe to use. For a github_release this comes from GitHub's answer, not
+# from the recipe, and the sha256 covers the contents only — so it is untrusted,
+# and it is refused, never cleaned up. Allowed: 1–255 bytes of letters, digits
+# and `. _ - + ~`, starting with a letter, digit or `_`. That leaves out `/`,
+# `..`, hidden files, names a tool would read as an option, shell characters and
+# `%` (a percent-escape is never decoded, so `%2F` can't become a separator).
+fn _src_file_name(url) {
+    var end = _url_path_end(url);
+    var start = end;
+    var floor = _url_path_start(url);
+    while (start > floor && load8(url + start - 1) != 47) { start = start - 1; }
+    var n = end - start;
+    if (n < 1 || n > 255) { return 0; }
+    var buf = alloc(n + 1);
+    var i = 0;
+    while (i < n) {
+        var c = load8(url + start + i) & 0xFF;
+        if (byte_is_allowed_name_char(c) == 0 && c != 43 && c != 126) { return 0; }
+        store8(buf + i, c);
+        i = i + 1;
+    }
+    store8(buf + n, 0);
+    var first = load8(buf) & 0xFF;
+    if (byte_is_alpha(first) == 0 && byte_is_digit(first) == 0 && first != 95) { return 0; }
+    return buf;
+}
+
+# Write a plain source into `dest_dir_cstr` under its own name, mode 0644
+# whatever the umask. A download carries no permission bits, so the recipe's
+# install step sets them. O_EXCL: the name must be free (staging emptied the
+# dir), so this can't overwrite a file or follow a link.
+fn _src_place_file(raw, sz, dest_dir_cstr, url) {
+    var name = _src_file_name(url);
+    if (name == 0) { return 0 - SRC_ERR_BAD_NAME; }
+    if (_mkdir_p(dest_dir_cstr) != 0) { return 0 - SRC_ERR_WRITE; }
+    var full = _join2(dest_dir_cstr, name);
+    var fd = file_open(full, O_WRONLY | O_CREAT | O_EXCL, 0x1A4);
+    if (fd < 0) { return 0 - SRC_ERR_WRITE; }
+    var off = 0;
+    while (off < sz) {
+        var w = file_write(fd, raw + off, sz - off);
+        if (w <= 0) { break; }
+        off = off + w;
+    }
+    file_close(fd);
+    if (off != sz) { sys_unlink(full); return 0 - SRC_ERR_WRITE; }
+    if (sys_chmod(full, 0x1A4) != 0) { return 0 - SRC_ERR_WRITE; }
+    return 0;
+}
+
+# --- public: unpacking ------------------------------------------------
+
+# Put the source at `path_cstr`, which was downloaded from `url` and has passed
+# verify_source_hash, into `dest_dir_cstr` (created if absent): an archive is
+# extracted, a plain file is copied in under its own name. Returns 0 or
+# `0 - SRC_ERR_*`.
+fn unpack_source(path_cstr, dest_dir_cstr, url) {
+    var raw = 0;
+    var sz = 0;
+    var rc = _src_read(path_cstr, &raw, &sz);
+    if (rc != 0) { return rc; }
+    if (_src_is_archive(raw, sz, url) == 1) { return _src_extract(raw, sz, dest_dir_cstr); }
+    return _src_place_file(raw, sz, dest_dir_cstr, url);
+}
+
+# Extract the tar archive at `archive_path_cstr`, optionally compressed with
+# gzip, xz, bzip2 or zstd, into `dest_dir_cstr` (created if absent). Returns 0 or
+# `0 - SRC_ERR_*`. Fail-closed: aborts before writing any entry that fails a guard.
+fn extract_archive(archive_path_cstr, dest_dir_cstr) {
+    var raw = 0;
+    var sz = 0;
+    var rc = _src_read(archive_path_cstr, &raw, &sz);
+    if (rc != 0) { return rc; }
+    return _src_extract(raw, sz, dest_dir_cstr);
+}
+
+# extract_archive over an archive already in memory.
+fn _src_extract(raw, sz, dest_dir_cstr) {
+    # 1. Ensure the destination exists.
     if (_mkdir_p(dest_dir_cstr) != 0) { return 0 - SRC_ERR_WRITE; }
 
-    # 3. sankoch's tar cursor (2.5.x): sniffs the envelope (gzip/xz/bzip2/zstd), decompresses in
+    # 2. sankoch's tar cursor (2.5.x): sniffs the envelope (gzip/xz/bzip2/zstd), decompresses in
     #    RAM, and parses ustar/v7 with PAX + GNU long names, header-checksum validation, and
     #    path/symlink traversal safety — all in-library. takumi supplies only the filesystem sink,
     #    plus its own STRICTER policy: reject ABSOLUTE symlink targets (a source tarball must not
@@ -188,6 +409,9 @@ fn extract_archive(archive_path_cstr, dest_dir_cstr) {
     # Clean end. A valid empty tar (>= 512 bytes: the two-zero-block terminator) is success; an
     # input too short to hold even one tar block is a non-tar -> BAD_MAGIC (matches the old gate).
     if (count == 0 && sz < 512) { return 0 - SRC_ERR_BAD_MAGIC; }
+    # A tar is whole 512-byte blocks. The cursor stops quietly at a partial last block, so an
+    # uncompressed tar cut inside a header would pass with its later entries missing.
+    if (_src_has_envelope(raw, sz) == 0 && sz % 512 != 0) { return 0 - SRC_ERR_TRUNCATED; }
     return 0;
 }
 

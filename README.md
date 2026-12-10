@@ -14,8 +14,9 @@ the build in a sandbox with security hardening, and outputs signed, reproducible
 zugot recipe (.cyml) → takumi build --execute → .ark package
    ├── parse + validate      (strict: safe names, https, sha256 shape)
    ├── fetch                 (HTTPS, native TLS, streamed to disk)
-   ├── verify                (SHA-256 hard gate — never extract unverified)
-   ├── extract               (tar ustar/v7/PAX/GNU · gz/xz/bz2 · traversal-guarded)
+   ├── verify                (SHA-256 hard gate — never unpack unverified)
+   ├── unpack                (tar ustar/v7/PAX/GNU · gz/xz/bz2/zst · traversal-guarded;
+   │                          or one plain file, e.g. a released binary)
    ├── patch                 (source.patches via `patch -p1`)
    ├── build (sandboxed)     (net namespace + Landlock fs confinement + timeout,
    │                          unprivileged, into a DESTDIR fake-root)

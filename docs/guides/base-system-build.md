@@ -34,7 +34,7 @@ This validates every recipe, resolves the **topological build order** (Kahn's
 algorithm over runtime deps), then builds each package in order:
 
 ```
-fetch → verify (sha256) → extract → patch → build (sandboxed) → package (.ark)
+fetch → verify (sha256) → unpack → patch → build (sandboxed) → package (.ark)
 ```
 
 Outputs land in `/tmp/takumi-build/out/<name>.ark`.

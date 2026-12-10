@@ -12,6 +12,13 @@
 > decisions below (typeflag allow-list, path-traversal guard, fail-closed
 > policy) are unchanged and apply identically to the new envelopes.
 
+> **Amendment after 1.1.3**: the caller is now `unpack_source`, which sends a
+> source here only if its name or its contents say it is an archive, and copies a
+> single plain file into the source directory instead. A source that reaches the
+> extractor and fails still fails the build. The rule is in
+> [ADR 0015](0015-plain-file-sources.md). An uncompressed tar that is not a whole
+> number of 512-byte blocks is now `SRC_ERR_TRUNCATED`.
+
 ## Context
 
 Building a recipe means unpacking an upstream source archive into a scratch
