@@ -1,6 +1,7 @@
 # 0001 — `.ark` v1 on-disk binary format
 
-- **Status**: accepted (takumi 0.8.2)
+- **Status**: accepted (takumi 0.8.2); amended by [ADR 0016](0016-file-modes.md), which adds file
+  modes as format v2
 - **Date**: 2026-06-16
 
 ## Context
@@ -118,3 +119,11 @@ uncompressed data size is capped at `ARK_MAX_DATA` (256 MiB) to bound a
 decompression bomb, and every allocation is null-checked. Manifest integers are
 clamped non-negative. A malformed package is rejected (return 0), never an
 out-of-bounds read or OOM.
+
+## Amendment (1.1.5, format v2)
+
+[ADR 0016](0016-file-modes.md) adds a `u16 mode` to each file-index entry and raises the format version
+to 2. takumi writes v2 only. The layout above is v1, which the readers still accept.
+
+It also corrects *Format evolution* above. The reserved bits were not safe to use in v1, because no v1
+reader refuses a bit it does not know. v2 readers do.

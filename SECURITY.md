@@ -39,6 +39,9 @@ Key controls:
   installs only into a DESTDIR fake-root.
 - **Integrity + authenticity**: every package carries SHA-256 (root + per-file)
   and an ed25519 signature (`--signing-key`), verified on read.
+- **File modes are signed**: the root hash and the signature cover every file's
+  mode. takumi records setuid/setgid when a recipe asks for it; ark decides
+  whether to install it ([ADR 0016](docs/adr/0016-file-modes.md)).
 - **Robust `.ark` reader**: all length/offset fields are bounds-validated against
   the verified region; a malformed package is rejected, never an OOB read.
 - **Strict recipe validation**: rejects unsafe package/dependency names (path

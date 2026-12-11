@@ -136,6 +136,15 @@ if command -v python3 >/dev/null 2>&1; then
     echo "  FAIL plain-file build did not install the file"
     fails=$((fails + 1))
   fi
+  # The package records the mode (ADR 0016): the index entry holds it, then the
+  # path length, then the path.
+  if python3 -c 'import sys; d = open(sys.argv[1], "rb").read()
+sys.exit(d.count(b"\xed\x09\x0d\0\0\0/usr/bin/tool") != 1)' "$(arkpath tool)"; then
+    echo "  ok   the .ark records /usr/bin/tool as 4755"
+  else
+    echo "  FAIL the .ark does not record the 4755 mode"
+    fails=$((fails + 1))
+  fi
   plain_recipe "$(printf '0%.0s' {1..64})" > "$REC/tool.cyml"
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "plain file with the wrong sha256" 1 $?
   if [ -d /tmp/takumi-build/tool/src ] && [ -z "$(ls -A /tmp/takumi-build/tool/src)" ]; then
@@ -396,6 +405,43 @@ else
   fails=$((fails + 1))
 fi
 rm -rf "$RREC" /tmp/takumi-build /tmp/takumi-it-repro-a.ark /tmp/takumi-it-repro-b.ark
+
+# The .ark records file modes (ADR 0016), so the operator's umask must not reach
+# them: an unpacked source tree copied into $PKG carries the modes takumi gave the
+# directories it created. Needs python3 + tar; skipped otherwise.
+if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
+  echo "== reproducible modes (the umask does not change the .ark) =="
+  SRV=/tmp/takumi-it-usrv; REC=/tmp/takumi-it-urec
+  rm -rf "$SRV" "$REC" /tmp/takumi-build; mkdir -p "$SRV/pkgsrc/data/deep" "$REC"
+  echo one > "$SRV/pkgsrc/data/deep/f"
+  tar czf "$SRV/um-1.0.tar.gz" -C "$SRV" pkgsrc
+  SHA=$(sha256sum "$SRV/um-1.0.tar.gz" | cut -d' ' -f1)
+  {
+    echo '[package]'; echo 'name = "um"'; echo 'version = "1.0"'
+    echo 'description = "umask check"'; echo 'license = "MIT"'; echo
+    echo '[source]'; echo 'url = "http://127.0.0.1:8104/um-1.0.tar.gz"'
+    echo "sha256 = \"$SHA\""; echo
+    echo '[build]'; echo 'install = "mkdir -p $PKG/usr/share && cp -r . $PKG/usr/share/um"'
+  } > "$REC/um.cyml"
+  python3 -m http.server 8104 --directory "$SRV" >/dev/null 2>&1 &
+  SRVPID=$!
+  sleep 1
+  for m in 022 077; do
+    rm -rf /tmp/takumi-build
+    ( umask "$m"; SOURCE_DATE_EPOCH=1700000000 "$BIN" build "$REC" --execute >/dev/null 2>&1 )
+    cp "$(arkpath um)" "/tmp/takumi-it-um-$m.ark" 2>/dev/null
+  done
+  if [ -f /tmp/takumi-it-um-022.ark ] && cmp -s /tmp/takumi-it-um-022.ark /tmp/takumi-it-um-077.ark; then
+    echo "  ok   umask 022 and 077 -> byte-identical .ark"
+  else
+    echo "  FAIL the umask changed the .ark"
+    fails=$((fails + 1))
+  fi
+  kill "$SRVPID" 2>/dev/null
+  rm -rf "$SRV" "$REC" /tmp/takumi-build /tmp/takumi-it-um-022.ark /tmp/takumi-it-um-077.ark
+else
+  echo "== umask test skipped (needs python3 + tar) =="
+fi
 
 # Base-system build driver (0.11.0): --keep-going attempts every package,
 # continues past a failure, skips a failed package's dependents, and prints a

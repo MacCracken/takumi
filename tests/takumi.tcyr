@@ -544,6 +544,251 @@ fn test_unpack_source() {
     return 0;
 }
 
+# --- file modes (ADR 0016) --------------------------------------------
+
+fn _fm_root() { return "/tmp/takumi-modes-test"; }
+
+fn _fm_rm() {
+    var a = vec_new();
+    vec_push(a, "/bin/sh"); vec_push(a, "-c");
+    vec_push(a, "chmod -R u+rwx /tmp/takumi-modes-test 2>/dev/null; rm -rf /tmp/takumi-modes-test");
+    return exec_vec(a);
+}
+
+# Put a file of `n` bytes, or with data 0 a directory, at `path` with exactly `mode`.
+fn _fm_put(path, data, n, mode) {
+    if (data == 0) {
+        sys_mkdir(path, 0x1FF);
+    } else {
+        file_write_all(path, data, n);
+    }
+    return sys_chmod(path, mode);
+}
+
+# The entry at `path`, or 0.
+fn _fm_entry(entries, path) {
+    var i = 0;
+    while (i < vec_len(entries)) {
+        if (streq(afe_path(vec_get(entries, i)), path) == 1) { return vec_get(entries, i); }
+        i = i + 1;
+    }
+    return 0;
+}
+
+fn _fm_mode(entries, path) {
+    var e = _fm_entry(entries, path);
+    if (e == 0) { return 0 - 1; }
+    return afe_mode(e);
+}
+
+# Offset of a v2 index entry's mode field: 6 bytes before its path.
+fn _fm_mode_off(buf, n, path) {
+    var l = strlen(path);
+    var i = 16;
+    while (i + l <= n) {
+        if (_get_u32(buf, i - 4) == l) {
+            if (memeq(buf + i, path, l) == 1) { return i - 6; }
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+# Recompute the root hash over [0, r): what anyone can do to a package.
+fn _fm_rehash(buf, r) {
+    sha256_global_init();
+    var ctx = sha256_init();
+    sha256_update(ctx, buf, r);
+    sha256_finalize(ctx, buf + r);
+    fl_free(ctx);
+    return 0;
+}
+
+# Write `n` bytes to a scratch .ark and read it back as a package.
+fn _fm_read(buf, n) {
+    file_write_all("/tmp/takumi-modes-test/x.ark", buf, n);
+    return ark_read("/tmp/takumi-modes-test/x.ark", 1048576);
+}
+
+# ark_write over one entry carrying `mode`, with a hash so only the mode is judged.
+fn _fm_write_one(man, e, mode) {
+    var v = vec_new();
+    vec_push(v, afe_set_mode(e, mode));
+    return ark_write(man, v, "/tmp/takumi-modes-test/pkg", "/tmp/takumi-modes-test/one.ark", 0);
+}
+
+fn test_file_modes() {
+    test_group("file modes: what an entry may carry");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, 0x1ED), 1, "file 0755");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, 0), 1, "file 0000");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, 0x9ED), 1, "file 4755");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, 0x5ED), 1, "file 2755");
+    assert_eq(ark_mode_ok(ARK_FT_CONFIG, 0x1A0), 1, "config 0640");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, 0x9FD), 0, "file 4775: setuid and group-writable");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, 0x5EF), 0, "file 2757: setgid and world-writable");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, 0x3ED), 0, "file 1755: sticky");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, 0x1000), 0, "file: a bit above 07777");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, ARK_MODE_NONE), 0, "file: 'not recorded' is not a mode");
+    assert_eq(ark_mode_ok(ARK_FT_REGULAR, 0 - 1), 0, "file: negative");
+    assert_eq(ark_mode_ok(ARK_FT_DIRECTORY, 0x3FF), 1, "directory 1777");
+    assert_eq(ark_mode_ok(ARK_FT_DIRECTORY, 0x5ED), 1, "directory 2755");
+    assert_eq(ark_mode_ok(ARK_FT_DIRECTORY, 0x9ED), 0, "directory 4755");
+    assert_eq(ark_mode_ok(ARK_FT_SYMLINK, 0), 1, "symlink has none");
+    assert_eq(ark_mode_ok(ARK_FT_SYMLINK, 0x1FF), 0, "symlink 0777");
+    assert(streq(ark_mode_to_cstr(0x9ED), "4755"), "4755 as text");
+    assert(streq(ark_mode_to_cstr(0x1A4), "0644"), "0644 as text");
+    assert_eq(afe_mode(afe_regular("/a", "", 0)), 0x1A4, "a file defaults to 0644");
+    assert_eq(afe_mode(afe_directory("/a")), 0x1ED, "a directory to 0755");
+    assert_eq(afe_mode(afe_symlink("/a", "b")), 0, "a symlink to none");
+
+    test_group("file modes: from the staged tree into the .ark");
+    _fm_rm();
+    sys_mkdir(_fm_root(), 0x1FF);
+    var pkg = "/tmp/takumi-modes-test/pkg";
+    _fm_put(pkg, 0, 0, 0x1ED);
+    _fm_put("/tmp/takumi-modes-test/pkg/bin", 0, 0, 0x1ED);
+    _fm_put("/tmp/takumi-modes-test/pkg/bin/run", "run", 3, 0x1ED);
+    _fm_put("/tmp/takumi-modes-test/pkg/bin/suid", "suid", 4, 0x9ED);
+    _fm_put("/tmp/takumi-modes-test/pkg/etc", 0, 0, 0x1ED);
+    _fm_put("/tmp/takumi-modes-test/pkg/etc/app.conf", "conf", 4, 0x1A4);
+    _fm_put("/tmp/takumi-modes-test/pkg/priv", 0, 0, 0x1C0);
+    _fm_put("/tmp/takumi-modes-test/pkg/spool", 0, 0, 0x3FF);
+    sys_symlink("run", "/tmp/takumi-modes-test/pkg/bin/alias");
+    var es = create_file_list(pkg);
+    assert_eq(vec_len(es), 8, "walked");
+    var man = create_ark_manifest(_valid_recipe(), es, "x86_64", 1700000000);
+    var seed = alloc(32);
+    var i = 0;
+    while (i < 32) { store8(seed + i, i + 1); i = i + 1; }
+    assert_eq(ark_write(man, es, pkg, "/tmp/takumi-modes-test/a.ark", seed), 0, "write");
+    var p = ark_read("/tmp/takumi-modes-test/a.ark", 1048576);
+    assert(p != 0, "read back");
+    if (p == 0) { return 0; }
+    var r = apk_files(p);
+    assert_eq(_fm_mode(r, "/bin/run"), 0x1ED, "0755");
+    assert_eq(_fm_mode(r, "/etc/app.conf"), 0x1A4, "0644");
+    assert_eq(_fm_mode(r, "/bin/suid"), 0x9ED, "4755");
+    assert_eq(_fm_mode(r, "/bin"), 0x1ED, "directory 0755");
+    assert_eq(_fm_mode(r, "/priv"), 0x1C0, "directory 0700");
+    assert_eq(_fm_mode(r, "/spool"), 0x3FF, "directory 1777");
+    assert_eq(_fm_mode(r, "/bin/alias"), 0, "symlink");
+    assert(streq(afe_symlink_target(_fm_entry(r, "/bin/alias")), "run"), "symlink target still read");
+
+    test_group("file modes: same tree, same bytes; another mode, other bytes");
+    assert_eq(ark_write(man, create_file_list(pkg), pkg, "/tmp/takumi-modes-test/b.ark", seed), 0, "write again");
+    var a = alloc(65536);
+    var an = file_read_all("/tmp/takumi-modes-test/a.ark", a, 65536);
+    var b = alloc(65536);
+    var bn = file_read_all("/tmp/takumi-modes-test/b.ark", b, 65536);
+    assert_eq(an, bn, "same length");
+    assert_eq(memeq(a, b, an), 1, "same bytes");
+    sys_chmod("/tmp/takumi-modes-test/pkg/bin/run", 0x1E8);
+    assert_eq(ark_write(man, create_file_list(pkg), pkg, "/tmp/takumi-modes-test/b.ark", seed), 0, "write after chmod");
+    bn = file_read_all("/tmp/takumi-modes-test/b.ark", b, 65536);
+    assert_eq(an, bn, "same length");
+    assert_eq(memeq(a, b, an), 0, "different bytes");
+
+    test_group("file modes: a tampered mode");
+    var sr = an - 129;                    # signed trailer: root 32, has_sig 1, key 32, sig 64
+    var at = _fm_mode_off(a, an, "/bin/run");
+    assert(at > 0, "mode field found");
+    assert_eq(_get_u16(a, at), 0x1ED, "and it is the 0755 one");
+    store8(a + at + 1, 9);                # 0755 -> 4755
+    assert_eq(_fm_read(a, an), 0, "0755 -> 4755 breaks the root hash");
+    _fm_rehash(a, sr);
+    assert_eq(_fm_read(a, an), 0, "with the root hash redone, the signature fails");
+    # Unsigned, nothing but the hash protects a mode, so the new one is read. That is
+    # why ark asks for a trusted signature before it installs a setuid file.
+    assert_eq(ark_write(man, es, pkg, "/tmp/takumi-modes-test/u.ark", 0), 0, "write unsigned");
+    var u = alloc(65536);
+    var un = file_read_all("/tmp/takumi-modes-test/u.ark", u, 65536);
+    at = _fm_mode_off(u, un, "/bin/run");
+    store8(u + at + 1, 9);
+    assert_eq(_fm_read(u, un), 0, "unsigned: the root hash still catches it");
+    _fm_rehash(u, un - 33);
+    var up = _fm_read(u, un);
+    assert(up != 0, "unsigned with the root hash redone is readable");
+    if (up != 0) { assert_eq(_fm_mode(apk_files(up), "/bin/run"), 0x9ED, "and shows the new mode"); }
+    store8(u + at, 0xFF);                 # 4777
+    _fm_rehash(u, un - 33);
+    assert_eq(_fm_read(u, un), 0, "a mode outside the rule is refused");
+    store8(u + at, 0xED); store8(u + at + 1, 0x11);
+    _fm_rehash(u, un - 33);
+    assert_eq(_fm_read(u, un), 0, "a bit above 07777 is refused");
+    store8(u + at + 1, 1);
+    _fm_rehash(u, un - 33);
+    assert(_fm_read(u, un) != 0, "put back, it reads again");
+
+    test_group("file modes: v2 refuses what it does not know");
+    store8(u + at - 1, (_get_u8(u, at - 1) | 4));
+    _fm_rehash(u, un - 33);
+    assert_eq(_fm_read(u, un), 0, "unknown entry flag");
+    store8(u + at - 1, (_get_u8(u, at - 1) & 3));
+    store8(u + at - 2, 4);
+    _fm_rehash(u, un - 33);
+    assert_eq(_fm_read(u, un), 0, "unknown file type");
+    store8(u + at - 2, 0);
+    var hdr = 4;
+    while (hdr < 16) {
+        # Byte 9 is the deflate level and 11 the signature algorithm: informational.
+        if (hdr != 9) {
+            if (hdr != 11) {
+                var was = _get_u8(u, hdr);
+                store8(u + hdr, was | 0x40);
+                _fm_rehash(u, un - 33);
+                assert_eq(_fm_read(u, un), 0, "unknown header value refused");
+                store8(u + hdr, was);
+            }
+        }
+        hdr = hdr + 1;
+    }
+    _fm_rehash(u, un - 33);
+    assert(_fm_read(u, un) != 0, "put back, it reads again");
+
+    test_group("file modes: an old v1 package");
+    # Built by takumi 1.1.4 from a recipe that staged /usr/bin/suid at 4755.
+    var old = ark_read("tests/fixtures/v1-signed.ark", 1048576);
+    assert(old != 0, "still reads and verifies");
+    if (old != 0) {
+        assert_eq(_fm_mode(apk_files(old), "/usr/bin/suid"), ARK_MODE_NONE, "its file mode is not recorded");
+        assert_eq(_fm_mode(apk_files(old), "/var/lib/modes"), ARK_MODE_NONE, "nor a directory's");
+        assert_eq(ark_write(apk_manifest(old), apk_files(old), pkg, "/tmp/takumi-modes-test/x.ark", 0), 0 - 4,
+          "and cannot be written as v2 without one");
+    }
+
+    test_group("file modes: the writer refuses what the reader would");
+    var h = "732322f37243042be9e5af21441ccfeed748f1cc2dacce6a9cc8cf31b4207083";
+    assert_eq(_fm_write_one(man, afe_regular("/f", h, 0), 0x9ED), 0, "4755 is written");
+    assert_eq(_fm_write_one(man, afe_regular("/f", h, 0), 0x9FD), 0 - 4, "4775 is not");
+    assert_eq(_fm_write_one(man, afe_regular("/f", h, 0), 0x3ED), 0 - 4, "nor a sticky file");
+    assert_eq(_fm_write_one(man, afe_directory("/d"), 0x9ED), 0 - 4, "nor a setuid directory");
+    assert_eq(_fm_write_one(man, afe_symlink("/l", "t"), 0x1FF), 0 - 4, "nor a symlink with a mode");
+
+    test_group("file modes: a file that cannot be read is an error, not left out");
+    _fm_mkfifo("/tmp/takumi-modes-test/pkg/bin/pipe");
+    var fl = create_file_list(pkg);
+    var bad = ark_first_problem(fl);
+    assert(bad != 0, "a fifo is not packageable");
+    if (bad != 0) { assert(streq(afe_path(bad), "/bin/pipe"), "and is named"); }
+    assert_eq(ark_write(man, fl, pkg, "/tmp/takumi-modes-test/x.ark", 0), 0 - 4, "the build fails");
+    sys_unlink("/tmp/takumi-modes-test/pkg/bin/pipe");
+    # Mode 4111: the owner cannot read it. Root reads anything.
+    if (sys_geteuid() != 0) {
+        sys_chmod("/tmp/takumi-modes-test/pkg/bin/suid", 0x849);
+        bad = ark_first_problem(create_file_list(pkg));
+        assert(bad != 0, "an unreadable program is not packageable");
+        if (bad != 0) { assert(streq(afe_path(bad), "/bin/suid"), "and is named"); }
+    }
+    _fm_rm();
+    return 0;
+}
+
+fn _fm_mkfifo(path) {
+    var a = vec_new();
+    vec_push(a, "/usr/bin/mkfifo"); vec_push(a, path);
+    return exec_vec(a);
+}
+
 fn main() {
     alloc_init();
 
@@ -3010,6 +3255,8 @@ fn main() {
     sys_unlink("/tmp/takumi-cli-test/zlib.cyml");
     sys_unlink("/tmp/takumi-cli-test/openssl.cyml");
     sys_rmdir(cli_dir);
+
+    test_file_modes();
 
     return assert_summary();
 }

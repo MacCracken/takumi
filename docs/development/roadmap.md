@@ -83,10 +83,13 @@ items filed as **agnos 1.51.x (c)/(d)/(e)**. Today every build step runs via
 
 ## Format / tooling
 
-- [ ] **File modes in the `.ark`** — format v1 records no mode, so a package built
-      with `/usr/bin/shakti` at 4755 says nothing about it, and ark writes every
-      file 0644: no installed program is executable. Needs a format change made
-      together with ark's reader (ADR 0001, *Format evolution*).
+- [x] **File modes in the `.ark`** — done at 1.1.5: format v2 records each file's and
+      directory's mode, and ark applies it
+      ([ADR 0016](../adr/0016-file-modes.md), ark ADR 0004). ⚠ ark ≤ 1.5.2 refuses
+      v2 packages, so ark 1.5.3 has to be released first.
+- [ ] **Owner and group in the `.ark`** — format v2 records neither, so a file
+      belongs to whoever installs it, and a setgid program can only be setgid root.
+      Nothing in zugot needs more today.
 - [ ] Fuzz harness for the tar/PAX/GNU + `.ark` parsers — blocked on a Cyrius
       AFL/libFuzzer equivalent (re-check when the toolchain ships one).
 - [ ] gzip multi-member grow-retry (correctness limit noted as SEC-18: a

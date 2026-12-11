@@ -142,6 +142,32 @@ source is a plain file. Before each phase, takumi exports a fixed prelude:
 The whole build runs **unprivileged** and writes only into the fake-root — no
 root, no setuid helper.
 
+## File modes
+
+The package records the mode of every file and directory as the build left it in
+`$PKG`, and ark installs it with that mode. So set it in the `install` step:
+
+```toml
+[build]
+install = '''
+install -Dm755  tool      $PKG/usr/bin/tool
+install -Dm644  tool.conf $PKG/etc/tool.conf
+install -dm750            $PKG/var/lib/tool
+'''
+```
+
+- **Setuid and setgid are recorded too** (`install -Dm4755`). ark installs such a
+  package only if it is signed by a key the target trusts, or the administrator
+  passes `--allow-setuid`.
+- The build fails, naming the path, for a setuid or setgid file that its group or
+  others can write, a sticky file, a setuid directory, or a file that the build
+  user cannot read (such as mode 4111).
+- **Owner and group are not recorded.** Files belong to whoever installs them.
+- ark leaves the mode of a directory that already exists on the target.
+- An ark older than format v2 (1.5.2 and earlier) refuses these packages.
+
+The rules are in [ADR 0016](../adr/0016-file-modes.md).
+
 ## The build sandbox
 
 Each build step runs in the sandbox:
@@ -174,7 +200,7 @@ SOURCE_DATE_EPOCH=1700000000 takumi build recipes/ --execute
 ```
 
 The same recipe + sources + `SOURCE_DATE_EPOCH` produce a **byte-identical**
-`.ark`. When `SOURCE_DATE_EPOCH` is unset, the wall-clock time is used.
+`.ark`, whatever the umask of the user who runs takumi. When `SOURCE_DATE_EPOCH` is unset, the wall-clock time is used.
 
 ## Try it
 

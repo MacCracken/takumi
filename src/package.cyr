@@ -6,14 +6,13 @@
 #
 # Classification (matches rust-old/src/lib.rs):
 #   - Directories -> ARK_FT_DIRECTORY (no hash, zero size)
+#   - Symlinks -> ARK_FT_SYMLINK
 #   - Paths beginning "/etc/"  -> ARK_FT_CONFIG
 #   - Everything else -> ARK_FT_REGULAR
 #
-# Symlinks: the walker lstat()s every entry first (`_is_symlink`), so a
-# symlink is classified as ARK_FT_SYMLINK with its readlink target and is
-# never followed — `is_dir` (which resolves links) only runs on non-links,
-# so a symlinked directory is no longer walked at its target and the
-# cycle risk is gone (0.8.3, closing the prior bite's gap).
+# The walker lstat()s every entry once (`_lstat_mode`). That gives the type, so
+# a symlink is recorded with its readlink target and never followed, and the
+# permission bits, which go into the entry as they are in the tree (ADR 0016).
 
 # Byte offsets for the `{hex_cstr, size}` struct returned by
 # _hash_and_size. Tiny helper struct so the walker can unpack the
@@ -85,21 +84,21 @@ fn _ark_type_for(rel_cstr) {
 }
 
 # POSIX file-type bits. Defined locally so the walker can classify
-# symlinks without pulling lib/yukti.cyr just for S_IFLNK.
+# entries without pulling lib/yukti.cyr just for these.
 enum ArkStatMask {
     ARK_S_IFMT = 0xF000;
     ARK_S_IFLNK = 0xA000;
+    ARK_S_IFREG = 0x8000;
+    ARK_S_IFDIR = 0x4000;
 }
 
-# lstat `path_cstr` (does NOT follow links) and return 1 iff it is a
-# symlink. STAT_MODE / STAT_BUFSZ are platform-gated constants from the
-# active lib/syscalls_*.cyr; st_mode's format nibble holds the type.
-fn _is_symlink(path_cstr) {
-    var st = alloc(STAT_BUFSZ);
-    if (sys_lstat(path_cstr, st) != 0) { return 0; }
-    var mode = load64(st + STAT_MODE);
-    if ((mode & ARK_S_IFMT) == ARK_S_IFLNK) { return 1; }
-    return 0;
+# st_mode of `path_cstr` itself (a link is NOT followed): the type in the top
+# nibble, the permission bits below it. 0 if it cannot be read. STAT_MODE /
+# STAT_BUFSZ are platform-gated constants from the active lib/syscalls_*.cyr.
+fn _lstat_mode(path_cstr) {
+    var st[256];
+    if (sys_lstat(path_cstr, &st) != 0) { return 0; }
+    return load32(&st + STAT_MODE);
 }
 
 # Read a symlink's target into a fresh NUL-terminated cstr, or "" on
@@ -128,25 +127,27 @@ fn _walk(root_str, current_str, entries) {
         var full = path_join(current_str, vec_get(names, i));
         var rel = _rel_path(root_str, full);
         var full_c = str_cstr(full);
-        if (_is_symlink(full_c) == 1) {
+        var st_mode = _lstat_mode(full_c);
+        var kind = st_mode & ARK_S_IFMT;
+        var perm = st_mode & ARK_MODE_BITS;
+        if (kind == ARK_S_IFLNK) {
             # Classify the link itself; never follow it (no recursion,
             # no hashing of the target).
             vec_push(entries, afe_symlink(rel, _read_link(full_c)));
+        } elif (kind == ARK_S_IFDIR) {
+            vec_push(entries, afe_set_mode(afe_directory(rel), perm));
+            _walk(root_str, full, entries);
         } else {
-            if (is_dir(full) == 1) {
-                vec_push(entries, afe_directory(rel));
-                _walk(root_str, full, entries);
-            } else {
-                var hs = _hash_and_size(full_c);
-                if (hs != 0) {
-                    var ft = _ark_type_for(rel);
-                    if (ft == ARK_FT_CONFIG) {
-                        vec_push(entries, afe_config(rel, hs_hex(hs), hs_size(hs)));
-                    } else {
-                        vec_push(entries, afe_regular(rel, hs_hex(hs), hs_size(hs)));
-                    }
-                }
-            }
+            # An entry with no hash is one that could not be read, or is not a
+            # file at all (a fifo is not opened: that would block). It stays in
+            # the list so that ark_write refuses it, rather than building a
+            # package with a file missing.
+            var hs = 0;
+            if (kind == ARK_S_IFREG) { hs = _hash_and_size(full_c); }
+            var hex = "";
+            var size = 0;
+            if (hs != 0) { hex = hs_hex(hs); size = hs_size(hs); }
+            vec_push(entries, afe_set_mode(afe_new(rel, hex, size, _ark_type_for(rel), 0), perm));
         }
         i = i + 1;
     }

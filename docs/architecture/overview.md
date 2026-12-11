@@ -34,7 +34,7 @@ Takumi is a multi-file Cyrius binary under `src/*.cyr` (entry `src/main.cyr` →
 |------|---------|
 | `ArkPackage` | Complete built package: manifest, signature, file entries, data hash |
 | `ArkManifest` | Package metadata embedded in the `.ark` file |
-| `ArkFileEntry` | Single file: path, SHA-256, size, type |
+| `ArkFileEntry` | Single file: path, SHA-256, size, type, mode |
 | `ArkFileType` | Enum: Regular, Directory, Symlink(target), Config |
 
 ### Build System
@@ -72,7 +72,7 @@ See [ADR 0003](../adr/0003-cli-surface.md).
              `patch -p1` (src/build.cyr), after extract, before build
 5. Build:    exec_build runs [build] steps via /bin/sh -c (unprivileged) -> fake-root (src/build.cyr)
 6. Package:  installed files -> ArkManifest + ArkFileEntry list (src/package.cyr,
-             symlink-aware) -> serialized .ark v1 (src/ark_format.cyr): TOML
+             symlink-aware) -> serialized .ark v2 (src/ark_format.cyr): TOML
              manifest + file index + DEFLATE data + SHA-256 root + ed25519 signature
 ```
 
@@ -139,13 +139,15 @@ recipes directory. See [ADR 0007](../adr/0007-patch-application.md).
 ### `.ark` serialization (`src/ark_format.cyr`)
 
 `ark_write(manifest, entries, fake_root, out_path, signing_seed)` produces a
-reproducible, signed `.ark` v1 file; `ark_read(path, max_len)` reads and fully
-verifies one (root hash, signature, every per-file hash) and is the conformance
-harness until ark grows its own reader. The on-disk format — a little-endian
+reproducible, signed `.ark` v2 file; `ark_read(path, max_len)` reads and fully
+verifies a v1 or v2 one (root hash, signature, every per-file hash) and is the
+conformance harness. ark has its own reader (`ark/src/ark_package.cyr`), so a
+format change is made in both. The on-disk format — a little-endian
 header, TOML-text manifest (parsed back via `bayan`), uncompressed file index,
 DEFLATE-compressed data section (stdlib `sankoch`, pinned level), SHA-256 root
 hash, and trailing ed25519 signature (sigil) — is specified in
-[ADR 0001](../adr/0001-ark-binary-format.md).
+[ADR 0001](../adr/0001-ark-binary-format.md). v2 adds each entry's permission bits
+([ADR 0016](../adr/0016-file-modes.md)).
 
 ## Key Algorithms
 

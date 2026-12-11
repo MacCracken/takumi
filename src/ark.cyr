@@ -85,7 +85,58 @@ fn man_depends(m) { return load64(m + MAN_DEPENDS); }
 # one of the ARK_FT_* discriminants from src/types.cyr. For
 # symlinks, `symlink_target` holds the link target as a cstring;
 # for every other type it is 0.
+#
+# `mode` is the permission bits (07777; the file type is in `file_type`). The
+# constructors give the usual mode for the type, and the walker replaces it with
+# the staged one. See docs/adr/0016-file-modes.md.
 # ---------------------------------------------------------------------------
+
+enum ArkMode {
+    ARK_MODE_FILE = 0x1A4;     # 0644
+    ARK_MODE_DIR = 0x1ED;      # 0755
+    ARK_MODE_BITS = 0xFFF;     # 07777: every bit a mode may have
+    ARK_MODE_SETID = 0xC00;    # 06000: setuid | setgid
+    # An entry read from a v1 package, which records no mode. Outside 07777.
+    ARK_MODE_NONE = 0xFFFF;
+}
+
+# The mode an entry has until told otherwise. A symlink has none of its own.
+fn ark_mode_default(file_type) {
+    if (file_type == ARK_FT_DIRECTORY) { return ARK_MODE_DIR; }
+    if (file_type == ARK_FT_SYMLINK) { return 0; }
+    return ARK_MODE_FILE;
+}
+
+# A mode as ls and chmod write it: "0755", "4755".
+fn ark_mode_to_cstr(mode) {
+    var out = alloc(5);
+    store8(out, 48 + ((mode >> 9) & 7));
+    store8(out + 1, 48 + ((mode >> 6) & 7));
+    store8(out + 2, 48 + ((mode >> 3) & 7));
+    store8(out + 3, 48 + (mode & 7));
+    store8(out + 4, 0);
+    return out;
+}
+
+# 1 if an entry of `file_type` may record `mode` (the table in ADR 0016). The
+# writer, the reader here and ark's reader apply the same rule: change all three
+# together.
+fn ark_mode_ok(file_type, mode) {
+    if (mode < 0 || mode > ARK_MODE_BITS) { return 0; }
+    if (file_type == ARK_FT_SYMLINK) {
+        if (mode == 0) { return 1; }
+        return 0;
+    }
+    if (file_type == ARK_FT_DIRECTORY) {
+        if ((mode & 0x800) != 0) { return 0; }     # setuid means nothing here
+        return 1;
+    }
+    if ((mode & 0x200) != 0) { return 0; }         # nor sticky on a file
+    if ((mode & ARK_MODE_SETID) != 0) {
+        if ((mode & 0x12) != 0) { return 0; }      # setuid/setgid and writable by others
+    }
+    return 1;
+}
 
 enum AfeOff {
     AFE_PATH = 0;
@@ -93,7 +144,8 @@ enum AfeOff {
     AFE_SIZE = 16;
     AFE_FILE_TYPE = 24;
     AFE_SYMLINK_TARGET = 32;
-    AFE_SIZE_BYTES = 40;
+    AFE_MODE = 40;
+    AFE_SIZE_BYTES = 48;
 }
 
 fn afe_new(path, sha256, size, file_type, symlink_target) {
@@ -103,6 +155,7 @@ fn afe_new(path, sha256, size, file_type, symlink_target) {
     store64(e + AFE_SIZE, size);
     store64(e + AFE_FILE_TYPE, file_type);
     store64(e + AFE_SYMLINK_TARGET, symlink_target);
+    store64(e + AFE_MODE, ark_mode_default(file_type));
     return e;
 }
 
@@ -126,6 +179,8 @@ fn afe_sha256(e) { return load64(e + AFE_SHA256); }
 fn afe_size(e) { return load64(e + AFE_SIZE); }
 fn afe_file_type(e) { return load64(e + AFE_FILE_TYPE); }
 fn afe_symlink_target(e) { return load64(e + AFE_SYMLINK_TARGET); }
+fn afe_mode(e) { return load64(e + AFE_MODE); }
+fn afe_set_mode(e, mode) { store64(e + AFE_MODE, mode); return e; }
 
 # ---------------------------------------------------------------------------
 # ArkPackage — the outer container that wraps a manifest, a file list,

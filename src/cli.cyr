@@ -23,7 +23,7 @@
 
 # Single source of the CLI version string. Keep in sync with VERSION,
 # cyrius.cyml, and the src/package.cyr builder stamp.
-fn takumi_version() { return "1.1.4"; }
+fn takumi_version() { return "1.1.5"; }
 
 # --- small output helpers ---------------------------------------------
 
@@ -309,6 +309,16 @@ fn _cli_build_one(r, name, patch_dir, out_dir, cfg, seed) {
     var apath = _ark_out_path(out_dir, name, man_version(man));
     if (ark_write(man, entries, bcx_package_dir(ctx), apath, seed) != 0) {
         _cli_say2("build: packaging failed: ", name);
+        var bad = ark_first_problem(entries);
+        if (bad != 0) {
+            var sb = str_builder_new();
+            str_builder_add_cstr(sb, afe_path(bad));
+            str_builder_add_cstr(sb, " (mode ");
+            str_builder_add_cstr(sb, ark_mode_to_cstr(afe_mode(bad)));
+            str_builder_add_cstr(sb, "): ");
+            str_builder_add_cstr(sb, ark_entry_problem(bad));
+            _cli_say2("  ", str_cstr(str_builder_build(sb)));
+        }
         return 1;
     }
     _cli_say2("build: ok -> ", apath);

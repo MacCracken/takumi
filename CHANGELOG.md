@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-10
+
+### Breaking
+
+- **Packages are now `.ark` format v2. ark 1.5.2 and earlier refuse them** with "package read or
+  verification failed".
+  - *To migrate:* release and install ark 1.5.3, which reads v2, before publishing packages built with
+    this takumi. Old packages keep installing. Rebuild one to give it modes.
+
+### Added
+
+- **The `.ark` records the mode of every file and directory**, as the build left it in `$PKG`. Until
+  now the package said nothing about modes, so no program installed from one could run, and shakti lost
+  its setuid bit. Format v2 adds a `u16` to each file-index entry, covered by the root hash and the
+  signature. The choice, and the alternatives, are in [ADR 0016](docs/adr/0016-file-modes.md).
+  - Allowed: `06777` on a file and `03777` on a directory. A setuid or setgid file may not be writable
+    by its group or others. Anything else fails the build, and the reader refuses it.
+  - `ark_read` still reads v1, with the mode reported as not recorded (`ARK_MODE_NONE`).
+  - In a v2 package, a flag, algorithm or file type that the reader does not know makes it unreadable.
+    v1 readers ignored those, so v1 had no safe way to add a field.
+
+### Fixed
+
+- **A file takumi could not read was left out of the package without a word.** Mode 4111 is the likely
+  case. Now the build fails and names it. The same goes for a fifo, which used to hang the build.
+- **The operator's umask no longer reaches the package.** takumi created the directories it unpacks
+  under that umask, and a step such as `cp -r . $PKG/usr/share/x` carried their modes along. Nothing
+  recorded them before, but now two umasks would give two different packages. They are 0755 always.
+
+### Verification
+
+- `cyrius test`: 998 → **1074 passed, 0 failed**. The 998 are unchanged.
+- `scripts/integration.sh`: 35 → **37 checks** with the local zugot sweep, all passing. New: the
+  `.ark` holds 4755 for a file installed that way, and builds under umask 022 and 077 are
+  byte-identical (they differ without the fix).
+- **Real builds of zugot's `shakti` and `sit`**, installed by ark 1.5.3 into a scratch root:
+  `/usr/bin/shakti` is 4755 and `/usr/bin/sit` is 0755. A rebuild of each is byte-identical.
+- Benchmarks, median of 3 alternating runs: `create_file_list_26_files` 262.9 → 221.6 µs (one `lstat`
+  an entry instead of two calls), `ark_write_26_files_signed` 2.861 → 2.856 ms, `extract_tar_gz_10x400`
+  221.0 → 236.6 µs (one more `chmod` for each directory created).
+
 ## [1.1.4] - 2026-12-10
 
 ### Added

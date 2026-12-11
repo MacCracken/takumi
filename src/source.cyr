@@ -97,15 +97,28 @@ fn _dirname_cstr(path) {
 # --- filesystem helpers -----------------------------------------------
 
 # mkdir one dir; success, or already-exists (verified via is_dir to stay
-# errno-convention agnostic) counts as success. Returns 0 or -1.
-fn _mkdir_one(path_cstr) {
-    if (sys_mkdir(path_cstr, 0x1FF) == 0) { return 0; }
+# errno-convention agnostic) counts as success. `mode` 0 leaves the mode to the
+# umask; any other is set exactly, but only on a directory this call creates.
+# Returns 0 or negative.
+fn _mkdir_one(path_cstr, mode) {
+    if (sys_mkdir(path_cstr, 0x1FF) == 0) {
+        if (mode == 0) { return 0; }
+        return sys_chmod(path_cstr, mode);
+    }
     if (is_dir(str_from(path_cstr)) == 1) { return 0; }
     return 0 - 1;
 }
 
-# mkdir -p over a private copy of `dir_cstr` (creates every prefix).
-fn _mkdir_p(dir_cstr) {
+# mkdir -p over a private copy of `dir_cstr` (creates every prefix). The operator's
+# umask decides the mode.
+fn _mkdir_p(dir_cstr) { return _mkdir_walk(dir_cstr, 0); }
+
+# The same, but every directory it creates is exactly 0755. A build step may copy
+# one of these into $PKG, and the package records the mode (ADR 0016), so the
+# umask must not reach it.
+fn _mkdir_p_755(dir_cstr) { return _mkdir_walk(dir_cstr, 0x1ED); }
+
+fn _mkdir_walk(dir_cstr, mode) {
     var n = strlen(dir_cstr);
     if (n == 0) { return 0; }
     var buf = alloc(n + 1);
@@ -115,12 +128,12 @@ fn _mkdir_p(dir_cstr) {
     while (i < n) {
         if (load8(buf + i) == 47) {
             store8(buf + i, 0);
-            if (_mkdir_one(buf) != 0) { return 0 - 1; }
+            if (_mkdir_one(buf, mode) != 0) { return 0 - 1; }
             store8(buf + i, 47);
         }
         i = i + 1;
     }
-    return _mkdir_one(buf);
+    return _mkdir_one(buf, mode);
 }
 
 # Set a file's atime+mtime to `secs` (Unix seconds) via utimensat(AT_FDCWD).
@@ -355,7 +368,7 @@ fn extract_archive(archive_path_cstr, dest_dir_cstr) {
 # extract_archive over an archive already in memory.
 fn _src_extract(raw, sz, dest_dir_cstr) {
     # 1. Ensure the destination exists.
-    if (_mkdir_p(dest_dir_cstr) != 0) { return 0 - SRC_ERR_WRITE; }
+    if (_mkdir_p_755(dest_dir_cstr) != 0) { return 0 - SRC_ERR_WRITE; }
 
     # 2. sankoch's tar cursor (2.5.x): sniffs the envelope (gzip/xz/bzip2/zstd), decompresses in
     #    RAM, and parses ustar/v7 with PAX + GNU long names, header-checksum validation, and
@@ -371,22 +384,24 @@ fn _src_extract(raw, sz, dest_dir_cstr) {
         var kind = tar_kind(cur);
         var full = tar_path(cur);
         if (kind == TAR_DIR) {
-            if (_mkdir_p(_join2(dest_dir_cstr, full)) != 0) { return 0 - SRC_ERR_WRITE; }
+            if (_mkdir_p_755(_join2(dest_dir_cstr, full)) != 0) { return 0 - SRC_ERR_WRITE; }
         } elif (kind == TAR_SYMLINK) {
             var link = tar_link(cur);
             if ((load8(link) & 0xFF) == 47) { return 0 - SRC_ERR_UNSAFE_PATH; }
             var sfull = _join2(dest_dir_cstr, full);
-            if (_mkdir_p(_dirname_cstr(sfull)) != 0) { return 0 - SRC_ERR_WRITE; }
+            if (_mkdir_p_755(_dirname_cstr(sfull)) != 0) { return 0 - SRC_ERR_WRITE; }
             if (sys_symlink(link, sfull) != 0) { return 0 - SRC_ERR_WRITE; }
         } else {
             var ffull = _join2(dest_dir_cstr, full);
-            if (_mkdir_p(_dirname_cstr(ffull)) != 0) { return 0 - SRC_ERR_WRITE; }
+            if (_mkdir_p_755(_dirname_cstr(ffull)) != 0) { return 0 - SRC_ERR_WRITE; }
             var esize = tar_size(cur);
             if (file_write_all(ffull, tar_data(cur), esize) != esize) { return 0 - SRC_ERR_WRITE; }
             # Preserve the recorded permission bits (mask 0777: keep rwx, drop setuid/setgid/sticky)
-            # so shipped scripts like ./configure keep their exec bit.
+            # so shipped scripts like ./configure keep their exec bit. No recorded mode is 0644,
+            # whatever the umask.
             var fmode = tar_mode(cur);
-            if (fmode > 0) { sys_chmod(ffull, fmode & 0x1FF); }
+            if (fmode <= 0) { fmode = 0x1A4; }
+            sys_chmod(ffull, fmode & 0x1FF);
             # Preserve the tar mtime so make's timestamp logic sees the author's generated-vs-source order.
             var fmtime = tar_mtime(cur);
             if (fmtime > 0) { _set_mtime(ffull, fmtime); }

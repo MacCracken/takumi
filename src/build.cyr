@@ -161,9 +161,9 @@ fn stage_build_dirs(build_root, output_dir, pkg, arch, recipe) {
     exec_vec(rmargs);
 
     if (_mkdir_p(base) != 0) { return 0; }
-    if (_mkdir_p(src) != 0) { return 0; }
-    if (_mkdir_p(build) != 0) { return 0; }
-    if (_mkdir_p(pkgdir) != 0) { return 0; }
+    if (_mkdir_p_755(src) != 0) { return 0; }
+    if (_mkdir_p_755(build) != 0) { return 0; }
+    if (_mkdir_p_755(pkgdir) != 0) { return 0; }
 
     var a = arch;
     if (a == 0) { a = pkg_arch(recipe_package(recipe)); }
