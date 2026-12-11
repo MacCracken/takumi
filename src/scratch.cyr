@@ -1,0 +1,92 @@
+# takumi — memory for one package's big buffers, given back to the system.
+#
+# A source and its unpacked form, or a package's files and their compressed form,
+# can each be up to 2000 MiB. `alloc` never returns memory, and one takumi run can
+# build a whole base system, with compilers running in between. So those buffers
+# come from here: each is its own mapping, unmapped when it is freed or when the
+# step that needed it ends (scratch_release).
+#
+# It is a stdlib Allocator, so sankoch's `_via` calls take it. Small requests (a tar
+# entry's strings, one set per file) share an arena that the next package reuses.
+
+enum ScratchLimit { SCRATCH_BIG = 1048576; }
+
+# A big block is a 16-byte header (next block, mapped length) and then its bytes.
+# The state is the newest block and the arena for the rest.
+var _scratch = 0;
+
+fn _scratch_alloc(state, size) {
+    if (size <= 0) { return 0; }
+    if (size < SCRATCH_BIG) { return arena_alloc(load64(state + 8), size); }
+    var len = size + 16;
+    var b = mmap_anon(len);
+    if (b == 0) { return 0; }
+    store64(b, load64(state));
+    store64(b + 8, len);
+    store64(state, b);
+    return b + 16;
+}
+
+# Unmap the block at `ptr`. A small one waits for the reset.
+fn _scratch_free(state, ptr) {
+    var at = state;                # where the pointer to `b` is: the state, or the block before it
+    var b = load64(at);
+    while (b != 0) {
+        if (b + 16 == ptr) {
+            store64(at, load64(b));
+            cyr_munmap(b, load64(b + 8));
+            return 0;
+        }
+        at = b;
+        b = load64(at);
+    }
+    return 0;
+}
+
+fn _scratch_reset(state) {
+    var b = load64(state);
+    while (b != 0) {
+        var next = load64(b);
+        cyr_munmap(b, load64(b + 8));
+        b = next;
+    }
+    store64(state, 0);
+    return arena_reset(load64(state + 8));
+}
+
+fn _scratch_realloc(state, old, old_size, new_size) {
+    var p = _scratch_alloc(state, new_size);
+    if (p == 0 || old == 0) { return p; }
+    var n = old_size;
+    if (new_size < n) { n = new_size; }
+    memcpy(p, old, n);
+    _scratch_free(state, old);
+    return p;
+}
+
+# The scratch allocator, empty: whatever it held is gone. 0 if it cannot be created.
+fn scratch_fresh() {
+    if (_scratch != 0) { reset_via(_scratch); return _scratch; }
+    var small = arena_new_growable(SCRATCH_BIG);
+    var state = alloc(16);
+    if (small == 0 || state == 0) { return 0; }
+    store64(state, 0);
+    store64(state + 8, small);
+    _scratch = allocator_new(&_scratch_alloc, &_scratch_realloc, &_scratch_free, &_scratch_reset, state);
+    return _scratch;
+}
+
+# Give everything back.
+fn scratch_release() {
+    if (_scratch != 0) { reset_via(_scratch); }
+    return 0;
+}
+
+# Bytes mapped for big blocks now.
+fn scratch_held() {
+    if (_scratch == 0) { return 0; }
+    var n = 0;
+    var b = load64(allocator_state(_scratch));
+    while (b != 0) { n = n + load64(b + 8); b = load64(b); }
+    return n;
+}

@@ -8,6 +8,7 @@ include "src/recipe.cyr"
 include "src/parse.cyr"
 include "src/ark.cyr"
 include "src/package.cyr"
+include "src/scratch.cyr"
 include "src/ark_format.cyr"
 include "src/source.cyr"
 include "src/fetch.cyr"
@@ -501,14 +502,14 @@ fn test_unpack_source() {
     assert_eq(_ups_count(), 0, "nothing written");
     var big = vec_new();
     vec_push(big, "/bin/sh"); vec_push(big, "-c");
-    vec_push(big, "truncate -s 268435457 /tmp/takumi-unpack-test/download");
-    assert_eq(exec_vec(big), 0, "make a 256 MiB + 1 sparse file");
+    vec_push(big, "truncate -s 2097152001 /tmp/takumi-unpack-test/download");
+    assert_eq(exec_vec(big), 0, "make a 2000 MiB + 1 sparse file");
     assert_eq(unpack_source("/tmp/takumi-unpack-test/download", _ups_out(), rel), 0 - SRC_ERR_TOO_LARGE, "over the cap -> TOO_LARGE");
     assert_eq(_ups_count(), 0, "nothing written");
 
     test_group("src_err_text: every code has its own text");
     i = 1;
-    while (i <= SRC_ERR_BAD_NAME) {
+    while (i <= SRC_ERR_NO_MEMORY) {
         assert(streq(src_err_text(i), "unknown error") == 0, "code has a text");
         i = i + 1;
     }
@@ -615,6 +616,220 @@ fn _fm_write_one(man, e, mode) {
     var v = vec_new();
     vec_push(v, afe_set_mode(e, mode));
     return ark_write(man, v, "/tmp/takumi-modes-test/pkg", "/tmp/takumi-modes-test/one.ark", 0);
+}
+
+# --- sources and packages past 16 MiB ----------------------------------
+
+# sankoch's own ceiling, unless its caller names another, is 16 MiB of output.
+# takumi's is SRC_MAX_BYTES for a source and ARK_MAX_DATA for a package.
+
+# One compressed stream in `fmt` ("gz", "xz", "bz2", "zst"). Its length, or < 1.
+fn _big_stream(fmt, src, n, dst, cap) {
+    if (streq(fmt, "gz") == 1) { return gzip_compress(src, n, dst, cap); }
+    if (streq(fmt, "xz") == 1) { return xz_compress(src, n, dst, cap); }
+    if (streq(fmt, "bz2") == 1) { return bzip2_compress(src, n, dst, cap); }
+    return zstd_compress(src, n, dst, cap);
+}
+
+# A compressed tar of one file of 'q's, `total` bytes of tar (a whole number of
+# blocks, at least 3 MiB), into `dst`. Written as 1 MiB streams end to end, which
+# every one of these formats reads as one archive, so only three are compressed.
+# Returns its length, or < 1.
+fn _big_tar(fmt, total, dst, cap) {
+    var mib = 1048576;
+    var buf = alloc(mib);
+    memset(buf, 113, mib);
+    var h = _tb_block();
+    _tb_put(h, 0, "big.bin");
+    store8(h + 156, 48);
+    _tb_put_size(h, total - 512 - 1024);
+    _tb_finalize(h);
+    memcpy(buf, h, 512);
+    var dn = _big_stream(fmt, buf, mib, dst, cap);
+    if (dn < 1) { return dn; }
+    memset(buf, 113, mib);
+    var one = alloc(65536);
+    var on = _big_stream(fmt, buf, mib, one, 65536);
+    if (on < 1) { return on; }
+    var left = total - mib;
+    while (left >= mib + 1024) {
+        memcpy(dst + dn, one, on);
+        dn = dn + on;
+        left = left - mib;
+    }
+    memset(buf + left - 1024, 0, 1024);
+    var ln = _big_stream(fmt, buf, left, dst + dn, cap - dn);
+    if (ln < 1) { return ln; }
+    return dn + ln;
+}
+
+# 1 iff big.bin in the source dir is `n` 'q's. Read in pieces: it can be 256 MiB.
+fn _big_ok(n) {
+    var fd = file_open(_join2(_ups_out(), "big.bin"), 0, 0);
+    if (fd < 0) { return 0; }
+    var buf = alloc(1048576);
+    var seen = 0;
+    var bad = 0;
+    var r = file_read(fd, buf, 1048576);
+    while (r > 0) {
+        var i = 0;
+        while (i < r) {
+            if (load8(buf + i) != 113) { bad = 1; }
+            i = i + 1;
+        }
+        seen = seen + r;
+        r = file_read(fd, buf, 1048576);
+    }
+    file_close(fd);
+    if (bad == 1) { return 0; }
+    if (seen != n) { return 0; }
+    return 1;
+}
+
+# _src_extract of the `n` bytes at `z` into a fresh source dir, held to `max` bytes of tar.
+fn _big_held_to(z, n, max) {
+    _ups_rm();
+    sys_mkdir(_ups_root(), 0x1FF);
+    var raw = alloc_via(scratch_fresh(), n);
+    memcpy(raw, z, n);
+    var r = _src_extract(raw, n, _ups_out(), max);
+    scratch_release();
+    return r;
+}
+
+# `fmt`: over 16 MiB unpacks, and is held to the caller's limit to the byte; cut short it
+# fails as damage, not as size.
+fn _big_format(fmt, url, total) {
+    var cap = 1048576;
+    var z = alloc(cap);
+    var n = _big_tar(fmt, total, z, cap);
+    assert(n > 0, fmt);
+    assert_eq(_ups(z, n, url), 0, url);
+    assert_eq(_big_ok(total - 1536), 1, "every byte is there");
+    assert_eq(_big_held_to(z, n, total), 0, "a limit of exactly its size -> 0");
+    assert_eq(_big_held_to(z, n, total - 1), 0 - SRC_ERR_TOO_LARGE, "one byte less -> TOO_LARGE");
+    assert_eq(_ups_count(), 0, "nothing extracted");
+    assert_eq(_ups(z, n - 20, url), 0 - SRC_ERR_DECOMPRESS, "cut short -> DECOMPRESS");
+    assert_eq(_ups_count(), 0, "nothing extracted");
+    return 0;
+}
+
+fn test_past_16_mib() {
+    var mib = 1048576;
+    test_group("unpack_source: a source over 16 MiB, in every format");
+    _big_format("gz", "https://e.com/big.tar.gz", 17 * mib + 1536);
+    _big_format("xz", "https://e.com/big.tar.xz", 17 * mib + 1536);
+    _big_format("bz2", "https://e.com/big.tar.bz2", 17 * mib + 1536);
+    _big_format("zst", "https://e.com/big.tar.zst", 17 * mib + 1536);
+
+    test_group("unpack_source: a source that unpacks to more than 256 MiB, the limit until now");
+    var cap = 1048576;
+    var z = alloc(cap);
+    var n = _big_tar("gz", 257 * mib + 1536, z, cap);
+    assert(n > 0, "a 257 MiB tar compresses");
+    assert_eq(_ups(z, n, "https://e.com/big.tar.gz"), 0, "unpack -> 0");
+    assert_eq(_big_ok(257 * mib), 1, "every byte is there");
+
+    test_group("scratch: big buffers go back to the system");
+    assert_eq(scratch_held(), 0, "unpack_source kept nothing");
+    n = _big_tar("bz2", 17 * mib + 1536, z, cap);
+    var before = alloc_used();
+    assert_eq(_ups(z, n, "https://e.com/big.tar.bz2"), 0, "another source");
+    assert_eq(scratch_held(), 0, "nothing again");
+    assert(alloc_used() - before < 65536, "and the process heap grew by under 64 KiB");
+    assert(_ups(z, n / 2, "https://e.com/big.tar.bz2") < 0, "a damaged one");
+    assert_eq(scratch_held(), 0, "nothing after a failure");
+    var m = scratch_fresh();
+    var a1 = alloc_via(m, mib);
+    var a2 = alloc_via(m, 2 * mib);
+    var a3 = alloc_via(m, 3 * mib);
+    assert(a1 != 0 && a2 != 0 && a3 != 0, "three blocks");
+    store64(a1, 11); store64(a3 + 3 * mib - 8, 33);
+    assert_eq(load64(a2 + mib), 0, "a new block is zeroes");
+    assert_eq(scratch_held(), 6 * mib + 48, "held: three blocks and their headers");
+    free_via(m, a2);
+    assert_eq(scratch_held(), 4 * mib + 32, "the middle one is gone");
+    assert_eq(load64(a1) + load64(a3 + 3 * mib - 8), 44, "the others are not touched");
+    free_via(m, a2);
+    free_via(m, 12345);
+    assert_eq(scratch_held(), 4 * mib + 32, "freeing what is not held does nothing");
+    a1 = realloc_via(m, a1, mib, 2 * mib);
+    assert_eq(load64(a1), 11, "realloc keeps the bytes");
+    assert_eq(scratch_held(), 5 * mib + 32, "and gives the old block back");
+    var s1 = alloc_via(m, 100);
+    assert(s1 != 0, "a small request");
+    assert_eq(scratch_held(), 5 * mib + 32, "needs no block of its own");
+    assert_eq(alloc_via(m, 0), 0, "nothing for nothing");
+    scratch_release();
+    assert_eq(scratch_held(), 0, "release: all of it");
+
+    test_group("unpack_source: an LZ4 archive, whatever its name");
+    var tsb = str_builder_new();
+    _tb_emit_file(tsb, "l.txt", 48, 3, "lz4");
+    _tb_terminator(tsb);
+    var ts = str_builder_build(tsb);
+    var lz = alloc(4096);
+    # One frame: no checksums, 64 KiB blocks, one stored block, the end mark. 0x82 is the
+    # header checksum of that descriptor.
+    memcpy(lz, "\x04\x22\x4D\x18\x60\x40\x82", 7);
+    var ln = str_len(ts);
+    store8(lz + 7, ln & 0xFF); store8(lz + 8, (ln >> 8) & 0xFF);
+    store8(lz + 9, 0); store8(lz + 10, 0x80);
+    memcpy(lz + 11, str_data(ts), ln);
+    assert_eq(_ups(lz, 11 + ln + 4, "https://e.com/download"), 0, "LZ4 under a plain name -> 0");
+    assert_eq(sys_access("/tmp/takumi-unpack-test/src/l.txt", 0), 0, "extracted, not copied");
+    _ups_rm();
+
+    test_group("_ark_inflate: exactly the declared length, or nothing");
+    var src = alloc(5000);
+    var i = 0;
+    var x = 1;
+    while (i < 5000) {
+        x = x * 6364136223846793005 + 1442695040888963407;
+        store8(src + i, 97 + ((x >> 59) & 15));
+        i = i + 1;
+    }
+    var c = alloc(8192);
+    var cn = deflate_compress_level(src, 5000, c, 8192, ARK_COMPRESS_LEVEL);
+    assert(cn > 100, "deflate fixture");
+    var d = alloc(6000);
+    assert_eq(_ark_inflate(c, cn, d, 5000), 1, "the right length");
+    assert_eq(memeq(d, src, 5000), 1, "the same bytes");
+    store8(d + 4999, 7);
+    assert_eq(_ark_inflate(c, cn, d, 4999), 0, "one byte more than declared");
+    assert_eq(load8(d + 4999) & 0xFF, 7, "nothing is written past the declared length");
+    assert_eq(_ark_inflate(c, cn, d, 5001), 0, "one byte less than declared");
+    assert_eq(_ark_inflate(c, cn - 1, d, 5000), 0, "cut short");
+
+    test_group("ark_write/ark_read: a package over 16 MiB");
+    _ups_rm();
+    sys_mkdir(_ups_root(), 0x1FF);
+    sys_mkdir("/tmp/takumi-unpack-test/pkg", 0x1ED);
+    var big = alloc(17 * mib);
+    memset(big, 113, 17 * mib);
+    i = 0;
+    while (i < 17 * mib) { store64(big + i, i); i = i + 512; }
+    assert_eq(file_write_all("/tmp/takumi-unpack-test/pkg/big.bin", big, 17 * mib), 17 * mib, "write 17 MiB");
+    var rec = recipe_new(_valid_pkg(), _valid_src(), dep_new(vec_new(), vec_new()), bld_new(0, 0, 0, 0, 0, 0), sec_new(vec_new(), 0, 0));
+    var es = create_file_list("/tmp/takumi-unpack-test/pkg");
+    var man = create_ark_manifest(rec, es, "x86_64", 1700000000);
+    assert_eq(ark_write(man, es, "/tmp/takumi-unpack-test/pkg", "/tmp/takumi-unpack-test/big.ark", 0), 0, "write -> 0");
+    var pk = ark_read("/tmp/takumi-unpack-test/big.ark", 4 * mib);
+    assert(pk != 0, "read + verify -> a package");
+    if (pk != 0) { assert_eq(afe_size(vec_get(apk_files(pk), 0)), 17 * mib, "its one file is 17 MiB"); }
+    assert_eq(scratch_held(), 0, "ark_write kept nothing");
+    assert_eq(ark_write(man, es, "/tmp/takumi-unpack-test/pkg", "/tmp/takumi-unpack-test/no/big.ark", 0), 0 - 3, "nowhere to write -> -3");
+    assert_eq(scratch_held(), 0, "nor after a failure");
+
+    test_group("ark_write: a package over 2000 MiB is refused, not written");
+    var ov = vec_new();
+    var sha = "e1f5c1c2b3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0";
+    vec_push(ov, afe_set_mode(afe_new("/a", sha, ARK_MAX_DATA, ARK_FT_REGULAR, 0), 0x1A4));
+    vec_push(ov, afe_set_mode(afe_new("/b", sha, 1, ARK_FT_REGULAR, 0), 0x1A4));
+    assert_eq(ark_write(man, ov, "/tmp/takumi-unpack-test/pkg", "/tmp/takumi-unpack-test/over.ark", 0), 0 - 5, "one byte over -> -5");
+    assert(sys_access("/tmp/takumi-unpack-test/over.ark", 0) != 0, "no package file");
+    _ups_rm();
+    return 0;
 }
 
 fn test_file_modes() {
@@ -2923,6 +3138,7 @@ fn main() {
     sys_unlink("/tmp/takumi-extract.tar.gz");
 
     test_unpack_source();
+    test_past_16_mib();
 
     test_group("verify_source_hash");
     var vpath = "/tmp/takumi-verify.bin";

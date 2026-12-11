@@ -47,9 +47,10 @@ enum ArkFmt {
     ARK_HEADER_LEN = 16;
     # Cap on a `.ark`'s declared uncompressed data size when reading an
     # untrusted package — a malicious header could declare a huge `u_len`
-    # (decompression bomb) with a tiny compressed body. 256 MiB = the allocator
-    # ceiling (lib/alloc.cyr ALLOC_MAX). (SEC-05)
-    ARK_MAX_DATA = 268435456;
+    # (decompression bomb) with a tiny compressed body. ark holds a package to the
+    # same cap, so ark_write refuses to write one past it. 2000 MiB, because ark reads
+    # the package file into one block, and its allocator's largest is 2 GiB. (SEC-05)
+    ARK_MAX_DATA = 2097152000;
 }
 
 # --- little-endian writers (append to a str_builder) ------------------
@@ -297,6 +298,17 @@ fn _read_file_into(full_cstr, dst, expect_len) {
     return got;
 }
 
+# Write all `n` bytes at `p` to `fd`. Returns 0, or -1 when it cannot.
+fn _write_full(fd, p, n) {
+    var off = 0;
+    while (off < n) {
+        var w = file_write(fd, p + off, n - off);
+        if (w <= 0) { return 0 - 1; }
+        off = off + w;
+    }
+    return 0;
+}
+
 # --- writer -----------------------------------------------------------
 
 # Why `e` cannot go into a package, as text for the user, or 0 if it can.
@@ -328,7 +340,15 @@ fn ark_first_problem(entries) {
 # an unsigned package. Returns 0 on success, negative on error:
 #   -1 payload read failed   -2 compression failed   -3 file write failed
 #   -4 an entry cannot be packaged (ark_first_problem names it)
+#   -5 the files total more than ARK_MAX_DATA, which no reader would accept
+#   -6 not enough memory
 fn ark_write(manifest, entries, package_dir_cstr, out_path_cstr, signing_seed) {
+    var rc = _ark_write(manifest, entries, package_dir_cstr, out_path_cstr, signing_seed);
+    scratch_release();
+    return rc;
+}
+
+fn _ark_write(manifest, entries, package_dir_cstr, out_path_cstr, signing_seed) {
     if (ark_first_problem(entries) != 0) { return 0 - 4; }
     var count = vec_len(entries);
 
@@ -340,8 +360,14 @@ fn ark_write(manifest, entries, package_dir_cstr, out_path_cstr, signing_seed) {
         if (_afe_has_payload(e) == 1) { u_len = u_len + afe_size(e); }
         i = i + 1;
     }
+    if (u_len > ARK_MAX_DATA) { return 0 - 5; }
     var u_buf = 0;
-    if (u_len > 0) { u_buf = alloc(u_len); }
+    var mem = scratch_fresh();
+    if (mem == 0) { return 0 - 6; }
+    if (u_len > 0) {
+        u_buf = alloc_via(mem, u_len);
+        if (u_buf == 0) { return 0 - 6; }
+    }
     var data_off = alloc(count * 8 + 8);
     var cursor = 0;
     i = 0;
@@ -364,18 +390,15 @@ fn ark_write(manifest, entries, package_dir_cstr, out_path_cstr, signing_seed) {
     var c_len = 0;
     var c_buf = 0;
     if (u_len > 0) {
-        var cap = u_len + u_len / 1000 + 128;
-        c_buf = alloc(cap);
+        var cap = deflate_compress_bound(u_len);
+        c_buf = alloc_via(mem, cap);
+        if (c_buf == 0) { return 0 - 6; }
         c_len = deflate_compress_level(u_buf, u_len, c_buf, cap, ARK_COMPRESS_LEVEL);
-        if (c_len < 0) {
-            var cap2 = u_len * 2 + 1024;
-            c_buf = alloc(cap2);
-            c_len = deflate_compress_level(u_buf, u_len, c_buf, cap2, ARK_COMPRESS_LEVEL);
-            if (c_len < 0) { return 0 - 2; }
-        }
+        if (c_len < 0) { return 0 - 2; }
+        free_via(mem, u_buf);
     }
 
-    # 3. Assemble header..data into one buffer.
+    # 3. Assemble everything before the compressed data.
     var signed = 0;
     if (signing_seed != 0) { signed = 1; }
     var f = str_builder_new();
@@ -432,38 +455,42 @@ fn ark_write(manifest, entries, package_dir_cstr, out_path_cstr, signing_seed) {
 
     _put_u64(f, u_len);
     _put_u64(f, c_len);
-    if (c_len > 0) { _sb_add_raw(f, c_buf, c_len); }
 
-    # 4. Root hash over everything written so far [0, R).
-    var prefix = load64(f);
-    var prefix_len = load64(f + 8);
+    # 4. Root hash over everything up to the trailer, [0, R): that, then the data.
     sha256_global_init();
     var ctx = sha256_init();
-    sha256_update(ctx, prefix, prefix_len);
+    sha256_update(ctx, load64(f), load64(f + 8));
+    if (c_len > 0) { sha256_update(ctx, c_buf, c_len); }
     var root = alloc(32);
     sha256_finalize(ctx, root);
     fl_free(ctx);
-    _sb_add_raw(f, root, 32);
+    var trailer = str_builder_new();
+    _sb_add_raw(trailer, root, 32);
 
-    # 5. Signature trailer (deterministic ed25519 over the root hash).
+    # 5. Signature (deterministic ed25519 over the root hash).
     if (signed == 1) {
-        _put_u8(f, 1);
+        _put_u8(trailer, 1);
         var sk = alloc(64);
         var pk = alloc(32);
         ed25519_keypair(signing_seed, sk, pk);
-        _sb_add_raw(f, pk, 32);
+        _sb_add_raw(trailer, pk, 32);
         var sig = alloc(64);
         ed25519_sign(sk, root, 32, sig);
-        _sb_add_raw(f, sig, 64);
+        _sb_add_raw(trailer, sig, 64);
     } else {
-        _put_u8(f, 0);
+        _put_u8(trailer, 0);
     }
 
-    # 6. One write.
-    var out = load64(f);
-    var total = load64(f + 8);
-    var w = file_write_all(out_path_cstr, out, total);
-    if (w != total) { return 0 - 3; }
+    # 6. The three parts, straight to the file: joining them first would take as much
+    #    memory again as the compressed data.
+    var fd = file_open(out_path_cstr, O_WRONLY | O_CREAT | O_TRUNC, 0x1A4);
+    if (fd < 0) { return 0 - 3; }
+    var ok = 1;
+    if (_write_full(fd, load64(f), load64(f + 8)) != 0) { ok = 0; }
+    if (ok == 1) { if (_write_full(fd, c_buf, c_len) != 0) { ok = 0; } }
+    if (ok == 1) { if (_write_full(fd, load64(trailer), load64(trailer + 8)) != 0) { ok = 0; } }
+    file_close(fd);
+    if (ok == 0) { sys_unlink(out_path_cstr); return 0 - 3; }
     return 0;
 }
 
@@ -478,6 +505,33 @@ fn _ark_v2_header_ok(buf) {
     if (_get_u8(buf, 8) != ARK_ALGO_DEFLATE) { return 0; }
     if (_get_u8(buf, 10) != ARK_ALGO_SHA256) { return 0; }
     if (_get_u32(buf, 12) != 0) { return 0; }
+    return 1;
+}
+
+# Inflate the raw DEFLATE stream at `src` into exactly `dst_len` bytes at `dst`.
+# Returns 1, or 0 if the stream is damaged or is not that long. deflate_decompress
+# would do it in one call, but it stops at sankoch's own 16 MiB whatever `dst` holds;
+# the caller's bound here is `dst_len`, which it has checked against ARK_MAX_DATA.
+# ark's reader has the same function.
+fn _ark_inflate(src, src_len, dst, dst_len) {
+    var ctx = deflate_dec_init_drain(0);
+    if (ctx == 0) { return 0; }
+    var fed = 0;
+    var got = 0;
+    var more = 1;
+    while (more == 1) {
+        var took = deflate_dec_write(ctx, src + fed, src_len - fed);
+        if (took < 0) { more = 0; } else {
+            fed = fed + took;
+            var n = deflate_dec_drain(ctx, dst + got, dst_len - got);
+            got = got + n;
+            # Nothing taken and nothing given: the stream ended, stopped short, or holds
+            # more than dst_len. finish tells which.
+            if (took == 0 && n == 0) { more = 0; }
+        }
+    }
+    if (deflate_dec_finish(ctx) != dst_len) { return 0; }
+    if (got != dst_len) { return 0; }
     return 1;
 }
 
@@ -602,8 +656,7 @@ fn ark_read(path_cstr, max_len) {
             if (_ark_in(off, c_len, r) != 1) { return 0; }
             data = alloc(u_len);
             if (data == 0) { return 0; }
-            var n = deflate_decompress(buf + off, c_len, data, u_len);
-            if (n != u_len) { return 0; }
+            if (_ark_inflate(buf + off, c_len, data, u_len) != 1) { return 0; }
         } else {
             if (_ark_in(off, u_len, r) != 1) { return 0; }
             data = alloc(u_len);

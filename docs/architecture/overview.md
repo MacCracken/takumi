@@ -85,13 +85,13 @@ package with no upstream). `fetch_source` (`src/fetch.cyr`, HTTPS via stdlib
 `sandhi` with the native TLS backend) downloads `url`/`github_release` sources —
 resolving a GitHub asset via the releases API + glob match — then the hard
 sha256 gate runs before extraction ([ADR 0006](../adr/0006-source-download.md)).
-The artifact is **streamed** straight to disk (`sandhi_http_download`), so source
-size is bounded only by disk + a wall-clock timeout, not by a fixed in-memory
-cap ([ADR 0010](../adr/0010-streaming-download.md)).
+The artifact is **streamed** straight to disk (`sandhi_http_download`), never held
+in memory ([ADR 0010](../adr/0010-streaming-download.md)), up to the 2000 MiB that
+can be unpacked.
 `verify_source_hash(path, expected_sha256)` confirms a staged tarball matches the
 recipe's `source.sha256`; `extract_archive(archive, dest)` unpacks `.tar`,
-`.tar.gz`, `.tar.xz`, and `.tar.bz2` (all via stdlib `sankoch` — gzip
-ISIZE-sized, xz/bz2 grow-retry) with a fail-closed path-traversal guard
+`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst` and `.tar.lz4` (all via `sankoch`, which
+is told takumi's own limit of 2000 MiB; its default is 16) with a fail-closed path-traversal guard
 (rejects `..`, absolute paths, and escaping symlink targets; unsupported tar
 entry types abort). Both the POSIX `ustar` and the pre-POSIX `v7` tar layouts
 are accepted — headers are validated by **checksum**, not the `ustar` magic, so
@@ -136,6 +136,13 @@ confinement are best-effort + probed/reported (or fail-closed with
 (`patch -p1 -d <cwd> -i <file>`, fail-closed); patch files resolve under the
 recipes directory. See [ADR 0007](../adr/0007-patch-application.md).
 
+### Big buffers (`src/scratch.cyr`)
+
+A source and its unpacked form are in memory together, and so are a package's files
+and their compressed form. Each buffer is a mapping of its own, unmapped when the
+step that needed it ends, so nothing that size stays with takumi while a compiler
+runs.
+
 ### `.ark` serialization (`src/ark_format.cyr`)
 
 `ark_write(manifest, entries, fake_root, out_path, signing_seed)` produces a
@@ -172,6 +179,6 @@ Pure Cyrius; no third-party dependencies — only vendored stdlib modules:
 |--------|---------|
 | `bayan` | Recipe parsing — `cyml_parse` splits header/body, `toml_parse` parses the header |
 | `sandhi` | HTTPS source download (HTTP/1.1+2, native TLS, streaming to disk) |
-| `sankoch` | Decompression (gzip / xz / bzip2) + DEFLATE for the `.ark` data section |
+| `sankoch` (`[deps]`, `tar` profile) | Decompression (gzip / xz / bzip2 / zstd / LZ4) + DEFLATE for the `.ark` data section |
 | `sigil` | SHA-256 (`sha256_digest`), ed25519 signing/verify, hex |
 | `chrono` (stdlib) | Build timestamps (`clock_epoch_secs`) |

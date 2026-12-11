@@ -31,11 +31,11 @@ enum FetchErr {
 
 # The artifact download streams to disk, bounded by FETCH_MAX_ARTIFACT (the
 # counting sink) + the total-ms wall clock. The cap matches the extractor's
-# SRC_MAX_BYTES (256 MiB) — a download larger than we can extract is pointless.
+# SRC_MAX_BYTES (2000 MiB) — a download larger than we can extract is pointless.
 # Only the GitHub release JSON is buffered — small, so a 4 MiB cap is plenty.
 enum FetchLimit {
     FETCH_MAX_JSON = 4194304;
-    FETCH_MAX_ARTIFACT = 268435456;
+    FETCH_MAX_ARTIFACT = 2097152000;
 }
 
 # Wall-clock ceiling for a single source download (10 min). The streaming

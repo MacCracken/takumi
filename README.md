@@ -125,7 +125,7 @@ takumi is pure Cyrius with no third-party dependencies — only vendored stdlib:
 |--------|---------|
 | `bayan` | Recipe parsing (`cyml_parse` splits header/body; `toml_parse` parses the header) |
 | `sandhi` | HTTPS source download (HTTP/1.1+2, native TLS, streaming) |
-| `sankoch` | Decompression (gzip / xz / bzip2) + DEFLATE for `.ark` |
+| `sankoch` (`[deps]`, `tar` profile) | Decompression (gzip / xz / bzip2 / zstd / LZ4) + DEFLATE for `.ark` |
 | `sigil` | SHA-256 + ed25519 + hex |
 
 ## Related

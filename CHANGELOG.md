@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+⚠ **Needs sankoch's next release first** (`[deps.sankoch]`, below). Until its tag is public, a default build fails
+at `cyrius deps`; `CYRIUS_LOCAL=sankoch` builds against a sibling checkout. `cyrius.lock` has not been
+regenerated yet.
+
+### Fixed
+
+- **A source that unpacks to more than 16 MiB failed**, with "decompression failed (damaged, truncated or too
+  large)". takumi's own limit was 256 MiB, but the tarball reader it calls stops at 16 MiB unless told otherwise.
+  It is told now. In zugot this blocked 27 first-party recipes, `cyrius` among them, and 59 of the 155 archives
+  that `base/` uses, for example `bash`, `coreutils` and `perl`.
+- `ark_read` stopped at the same 16 MiB. It reads whatever `ark_write` produces.
+- **A package over the limit is refused when it is built**, with that reason. takumi used to write it, and no ark
+  could read it.
+
+### Changed
+
+- **The limit for a source, what it unpacks to, and a package's files is 2000 MiB, up from 256.** `linux`, `gcc`,
+  `glibc`, `binutils`, `boost`, `nodejs`, `linux-firmware` and `amd-ucode` were over the old one. It is not a
+  round 2 GiB because ark reads a package into one block, and its allocator's largest is 2 GiB. ⚠ ark 1.5.3 and
+  earlier cannot install a package with more than 16 MiB of files.
+- **Memory goes back to the system after each unpack and each package** (`src/scratch.cyr`). It used to stay with
+  takumi until the end of the run, under the compilers it starts. Unpacking `linux` peaks at 1.5 GB, and
+  `amd-ucode`, an 886 MB download, at 2.7 GB. Writing a package of 2000 MiB that does not compress peaks at
+  4 GB, where joining the file in memory first would have taken 6.
+- **A failed unpack says when size was the reason**: "the source is larger than 2000 MiB, or unpacks to more than
+  that". "decompression failed (damaged or truncated)" now means only that. New `SRC_ERR_NO_MEMORY`.
+  `ark_write` returns -5 for a package over the limit and -6 for no memory.
+- **sankoch is a `[deps]` entry of its own**, the `tar` profile, not cyrius's stdlib copy. cyrius 6.7.18 carries
+  2.8.9, which has no way to raise the limit for a tarball. Go back to the stdlib copy once cyrius carries a
+  newer one.
+- ⚠ **Packages differ byte for byte from 1.1.5's**, because the newer sankoch compresses a little better. The
+  format is the same v2. A rebuild with the same takumi is still identical.
+- A `.tar.lz4`, or any LZ4 stream, is an archive now, and is unpacked.
+
+### Known
+
+- `rust` (3,595 MiB) and `llvm` (2,062 MiB) unpack to more than 2000 MiB and are refused. They need unpacking as a
+  stream: see the [roadmap](docs/development/roadmap.md).
+
+### Verification
+
+- `cyrius test`: 1074 → **1146 passed, 0 failed**. New: a 17 MiB source in gzip, xz, bzip2 and zstd, each held to
+  its size and to one byte less; a 257 MiB one; an LZ4 source; a 17 MiB package written and read back; one a byte
+  over the limit refused; the scratch allocator, and that nothing is held after a success or a failure. Twelve
+  mutants of the new code each fail a test.
+- **The eight `base/` sources above unpack with every file the same** as Python's `tarfile` reads it (367,155
+  files): `linux` in 35 s, `gcc` in 27 s, `linux-firmware` in 71 s.
+- **Real builds in the sandbox:** 26 of the 27 blocked zugot recipes build and install with ark; `ai/ifran` unpacks
+  but needs a network to compile. `bash` 5.3 builds. `coreutils` 9.11 unpacks, and then fails to link
+  `libstdbuf.so`, because its `pie` flag reaches a shared library. A package of exactly 2000 MiB builds, and ark
+  installs it with the same bytes; one a byte larger is refused.
+- Benchmarks, median of 3 runs: `extract_tar_gz_10x400` 257.2 → 192.5 µs, `extract_tar_xz_10x400` 289.5 → 267.2 µs,
+  `ark_write_26_files_signed` 3.110 → 2.996 ms, `create_file_list_26_files` 241.0 → 240.3 µs. The gains come from
+  the newer sankoch; mapping and unmapping the buffers costs about 15 µs of them.
+- `scripts/integration.sh` passes, the local zugot sweep included (566 of 571 recipes validate, as before).
+- Binary: 3,283,648 → 3,096,728 B, because the `tar` profile leaves out codecs takumi does not use.
+
 ## [1.1.5] - 2026-12-10
 
 ### Breaking

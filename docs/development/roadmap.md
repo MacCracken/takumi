@@ -77,9 +77,12 @@ items filed as **agnos 1.51.x (c)/(d)/(e)**. Today every build step runs via
 - [ ] `size_compressed` in the manifest
 - [ ] **`.zip` sources** — zugot's `base/bun` and `desktops/fmt` expect one to be
       unpacked. sankoch has a zip reader; the path guards of ADR 0002 must apply.
-- [ ] **Sources over 256 MiB** — zugot's `nvidia-driver` (403 MiB) and
-      `nvidia-cuda-toolkit` (5 GiB) stop at the cap. A plain file could be copied
-      in chunks, with no need to hold it in memory.
+- [ ] **Sources over 2000 MiB.** `rust` (3,595 MiB) and `llvm` (2,062) in zugot's `base/`, and `nvidia-cuda-toolkit`
+      (a 5 GiB plain file). A source and its unpacked form are in memory together today.
+      - Archives: unpack as a stream. sankoch has it for gzip (`tar_open_gzip`), and schedules xz, bzip2 and zstd
+        in its 2.10.x line. That would also cut the memory for every other source.
+      - Plain files: copy in chunks, with no need to hold one in memory.
+      - A package has the same limit, in takumi and in ark. An LLVM or CUDA package may need that raised too.
 
 ## Format / tooling
 
@@ -92,9 +95,15 @@ items filed as **agnos 1.51.x (c)/(d)/(e)**. Today every build step runs via
       Nothing in zugot needs more today.
 - [ ] Fuzz harness for the tar/PAX/GNU + `.ark` parsers — blocked on a Cyrius
       AFL/libFuzzer equivalent (re-check when the toolchain ships one).
-- [ ] gzip multi-member grow-retry (correctness limit noted as SEC-18: a
-      multi-member `.tar.gz` whose last-member ISIZE under-sizes the buffer is
-      rejected rather than grown). Low priority — single-member is the norm.
+- [x] gzip multi-member grow-retry (SEC-18). sankoch grows the buffer, and the suite now unpacks a 17-member
+      and a 256-member `.tar.gz`.
+- [ ] **`[deps.sigil]` does nothing.** It asks for 3.14.0, but the stdlib's own `sigil` leaf (3.13.15) wins, and
+      every build warns "refusing to overwrite stdlib leaf 'sigil'". Drop the entry, or stop the leaf being
+      pulled in.
+- [ ] **Two takumi runs at once destroy each other's work**: the build root is always `/tmp/takumi-build`, and the
+      test suite deletes it. It needs a path per run, or a lock.
+- [ ] **`pie` reaches shared libraries.** `-pie` goes into `LDFLAGS` for every link, so a package that also links a
+      `.so` through `LDFLAGS` fails. `coreutils` does, at `libstdbuf.so`.
 
 ## Cyrius pin bumps (filed by cyrius)
 

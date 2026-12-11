@@ -115,7 +115,7 @@ Key choices and rationale:
 packages it did not produce). Every manifest/index/data length, offset, and
 count is validated against the root-hash-verified content region `[0, r)` before
 any `str_new`/`memcpy`/`alloc` (`_ark_in`, overflow-safe); the declared
-uncompressed data size is capped at `ARK_MAX_DATA` (256 MiB) to bound a
+uncompressed data size is capped at `ARK_MAX_DATA` (2000 MiB, 256 until 1.1.5; `ark_write` refuses to write more) to bound a
 decompression bomb, and every allocation is null-checked. Manifest integers are
 clamped non-negative. A malformed package is rejected (return 0), never an
 out-of-bounds read or OOM.

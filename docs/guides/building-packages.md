@@ -125,7 +125,9 @@ install -Dm755 kii-2.7.0-x86_64-linux $PKG/usr/bin/kii
 - A file named like an archive, or that starts like one, must unpack as one. A
   damaged tarball fails the build, and so does a `.zip`, which takumi cannot
   unpack. The full rule is in [ADR 0015](../adr/0015-plain-file-sources.md).
-- The limit is 256 MiB, as it is for archives.
+- The limit is 2000 MiB. For an archive it applies twice: to the download, and to what
+  it unpacks to. A package is held to 2000 MiB of files as well. Both are in memory at
+  once while takumi unpacks, so `linux` needs about 1.5 GB.
 
 ## The build environment
 

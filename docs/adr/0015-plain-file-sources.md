@@ -58,7 +58,7 @@ with `O_EXCL`.
   cannot turn into a separator.
 - Mode 0644, because a download carries no permission bits. The install step sets
   the mode it wants (`install -Dm4755 …`).
-- The 256 MiB cap (`SRC_MAX_BYTES`) applies to both routes.
+- The size cap (`SRC_MAX_BYTES`, 2000 MiB; 256 until 1.1.5) applies to both routes.
 
 **The source directory is emptied when a build is staged.** It used to survive
 from one build to the next. An old `shakti-0.7.3-x86_64-linux` beside the new one

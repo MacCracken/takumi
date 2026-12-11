@@ -8,14 +8,14 @@
 #      copied into the source dir under its own name. The rule, and why a
 #      damaged archive can't pass as a file: docs/adr/0015-plain-file-sources.md.
 #   3. extract_archive    — unpack a source archive into a scratch dir via
-#      sankoch's shared tar cursor (tar_open_auto → tar_next), providing only
+#      sankoch's shared tar cursor (tar_open_auto_capped → tar_next), providing only
 #      the filesystem sink + takumi's stricter absolute-symlink policy.
 #
 # Network download is intentionally NOT here (TLS surface; 0.9.x). The archive
 # parsing was lifted into sankoch 2.5.0 (`tar.cyr`) so takumi, agnova, and any
 # other consumer share ONE ustar/v7 reader instead of each keeping a copy. The
 # cursor handles it all in-library: envelope sniff + RAM decompress (gzip / xz /
-# bzip2 / zstd), header-checksum validation (ustar AND magic-less v7), PAX
+# bzip2 / zstd / LZ4), header-checksum validation (ustar AND magic-less v7), PAX
 # (`x`/`g`) + GNU (`L`/`K`) long names, the ustar prefix, and path/symlink
 # traversal safety. takumi maps the cursor's error taxonomy back to its
 # SRC_ERR_* codes and re-applies its own policy (reject ABSOLUTE symlink
@@ -28,36 +28,38 @@
 # extract_archive and unpack_source return 0 on success or `0 - SRC_ERR_*`.
 enum SrcErr {
     SRC_ERR_OPEN = 1;        # cannot open / stat / short read
-    SRC_ERR_TOO_LARGE = 2;   # archive or gunzip output exceeds the cap
+    SRC_ERR_TOO_LARGE = 2;   # the source, or what it decompresses to, exceeds the cap
     SRC_ERR_BAD_MAGIC = 3;   # first block isn't a valid tar header (checksum)
-    SRC_ERR_DECOMPRESS = 4;  # sankoch decompress failed (gzip/xz/bzip2)
+    SRC_ERR_DECOMPRESS = 4;  # sankoch decompress failed: damaged or cut short
     SRC_ERR_TRUNCATED = 5;   # header < 512 or data shorter than its size
     SRC_ERR_BAD_HEADER = 6;  # checksum / octal / magic check failed
     SRC_ERR_UNSUPPORTED = 7; # typeflag outside {regular,dir,symlink,PAX x/g,GNU L/K}
     SRC_ERR_UNSAFE_PATH = 8; # path-traversal guard tripped
     SRC_ERR_WRITE = 9;       # mkdir / write / symlink syscall failed
     SRC_ERR_BAD_NAME = 10;   # plain file whose URL gives no safe file name
+    SRC_ERR_NO_MEMORY = 11;  # an allocation was refused
 }
 
 # One line saying what went wrong, for the build log. `code` is a SRC_ERR_*.
 fn src_err_text(code) {
     if (code == SRC_ERR_OPEN) { return "the downloaded file is empty or cannot be read"; }
-    if (code == SRC_ERR_TOO_LARGE) { return "the source is larger than 256 MiB"; }
+    if (code == SRC_ERR_TOO_LARGE) { return "the source is larger than 2000 MiB, or unpacks to more than that"; }
     if (code == SRC_ERR_BAD_MAGIC) { return "not a tar archive, or its first header is damaged"; }
-    if (code == SRC_ERR_DECOMPRESS) { return "decompression failed (damaged, truncated or too large)"; }
+    if (code == SRC_ERR_DECOMPRESS) { return "decompression failed (damaged or truncated)"; }
     if (code == SRC_ERR_TRUNCATED) { return "the archive is truncated"; }
     if (code == SRC_ERR_BAD_HEADER) { return "the archive has a damaged header"; }
     if (code == SRC_ERR_UNSUPPORTED) { return "the archive holds an unsupported entry type"; }
     if (code == SRC_ERR_UNSAFE_PATH) { return "the archive holds an unsafe path or link"; }
     if (code == SRC_ERR_WRITE) { return "cannot write to the source directory"; }
     if (code == SRC_ERR_BAD_NAME) { return "the source URL does not end in a safe file name"; }
+    if (code == SRC_ERR_NO_MEMORY) { return "not enough memory to unpack it"; }
     return "unknown error";
 }
 
-# Max archive / decompressed size. Kept at the allocator ceiling (lib/alloc.cyr
-# ALLOC_MAX = 0x10000000 = 256 MiB): a larger value is a lie — alloc() would
-# return 0 for it (SEC-14). alloc returns are null-checked below regardless.
-enum SrcLimit { SRC_MAX_BYTES = 268435456; }
+# Max size of a source, and of what it decompresses to: both are held in memory
+# whole, and this is what bounds a decompression bomb. The same 2000 MiB as a
+# package's ARK_MAX_DATA. Allocations are null-checked below regardless.
+enum SrcLimit { SRC_MAX_BYTES = 2097152000; }
 
 # --- small byte/path helpers ------------------------------------------
 
@@ -150,8 +152,8 @@ fn _set_mtime(path, secs) {
     return 0;
 }
 
-# Read the whole file at `path_cstr` into memory (size via lstat; capped at
-# SRC_MAX_BYTES). Stores the buffer and its size through `buf_out` / `size_out`.
+# Read the whole file at `path_cstr` into fresh scratch memory (size via lstat; capped
+# at SRC_MAX_BYTES). Stores the buffer and its size through `buf_out` / `size_out`.
 # Returns 0 or `0 - SRC_ERR_*`.
 fn _src_read(path_cstr, buf_out, size_out) {
     var st = alloc(STAT_BUFSZ);
@@ -159,8 +161,10 @@ fn _src_read(path_cstr, buf_out, size_out) {
     var sz = load64(st + STAT_SIZE);
     if (sz <= 0) { return 0 - SRC_ERR_OPEN; }
     if (sz > SRC_MAX_BYTES) { return 0 - SRC_ERR_TOO_LARGE; }
-    var raw = alloc(sz);
-    if (raw == 0) { return 0 - SRC_ERR_TOO_LARGE; }
+    var pool = scratch_fresh();
+    if (pool == 0) { return 0 - SRC_ERR_NO_MEMORY; }
+    var raw = alloc_via(pool, sz);
+    if (raw == 0) { return 0 - SRC_ERR_NO_MEMORY; }
     if (file_read_all(path_cstr, raw, sz) != sz) { return 0 - SRC_ERR_OPEN; }
     store64(buf_out, raw);
     store64(size_out, sz);
@@ -188,6 +192,10 @@ fn _src_has_envelope(raw, sz) {
     if (b0 == 0x42 && b1 == 0x5A && b2 == 0x68) { return 1; }                 # bzip2
     if (b0 == 0xFD && b1 == 0x37 && b2 == 0x7A) { return 1; }                 # xz
     if (b0 == 0x28 && b1 == 0xB5 && b2 == 0x2F && b3 == 0xFD) { return 1; }   # zstd
+    if (b0 == 0x04 && b1 == 0x22 && b2 == 0x4D && b3 == 0x18) { return 1; }   # LZ4
+    if (b0 == 0x02 && b1 == 0x21 && b2 == 0x4C && b3 == 0x18) { return 1; }   # LZ4, legacy
+    # A skippable frame, which may come before a zstd or LZ4 one (pzstd writes it so).
+    if ((b0 & 0xF0) == 0x50 && b1 == 0x2A && b2 == 0x4D && b3 == 0x18) { return 1; }
     return 0;
 }
 
@@ -202,7 +210,7 @@ fn _src_has_tar_header(raw, sz) {
     if (cur == 0) { return 1; }                          # out of memory: the extractor fails too
     var r = tar_next(cur);
     if (r == 0) { return 0; }
-    if (r == 0 - TAR_ERR_BAD_HEADER) { return 0; }
+    if (r == 0 - SANKOCH_ERR_TAR_BAD_HEADER) { return 0; }
     return 1;
 }
 
@@ -349,34 +357,44 @@ fn unpack_source(path_cstr, dest_dir_cstr, url) {
     var raw = 0;
     var sz = 0;
     var rc = _src_read(path_cstr, &raw, &sz);
-    if (rc != 0) { return rc; }
-    if (_src_is_archive(raw, sz, url) == 1) { return _src_extract(raw, sz, dest_dir_cstr); }
-    return _src_place_file(raw, sz, dest_dir_cstr, url);
+    if (rc == 0) {
+        if (_src_is_archive(raw, sz, url) == 1) {
+            rc = _src_extract(raw, sz, dest_dir_cstr, SRC_MAX_BYTES);
+        } else {
+            rc = _src_place_file(raw, sz, dest_dir_cstr, url);
+        }
+    }
+    scratch_release();
+    return rc;
 }
 
 # Extract the tar archive at `archive_path_cstr`, optionally compressed with
-# gzip, xz, bzip2 or zstd, into `dest_dir_cstr` (created if absent). Returns 0 or
+# gzip, xz, bzip2, zstd or LZ4, into `dest_dir_cstr` (created if absent). Returns 0 or
 # `0 - SRC_ERR_*`. Fail-closed: aborts before writing any entry that fails a guard.
 fn extract_archive(archive_path_cstr, dest_dir_cstr) {
     var raw = 0;
     var sz = 0;
     var rc = _src_read(archive_path_cstr, &raw, &sz);
-    if (rc != 0) { return rc; }
-    return _src_extract(raw, sz, dest_dir_cstr);
+    if (rc == 0) { rc = _src_extract(raw, sz, dest_dir_cstr, SRC_MAX_BYTES); }
+    scratch_release();
+    return rc;
 }
 
-# extract_archive over an archive already in memory.
-fn _src_extract(raw, sz, dest_dir_cstr) {
+# extract_archive over an archive that _src_read left in scratch memory, which may
+# decompress to at most `max` bytes.
+fn _src_extract(raw, sz, dest_dir_cstr, max) {
     # 1. Ensure the destination exists.
     if (_mkdir_p_755(dest_dir_cstr) != 0) { return 0 - SRC_ERR_WRITE; }
 
-    # 2. sankoch's tar cursor (2.5.x): sniffs the envelope (gzip/xz/bzip2/zstd), decompresses in
-    #    RAM, and parses ustar/v7 with PAX + GNU long names, header-checksum validation, and
-    #    path/symlink traversal safety — all in-library. takumi supplies only the filesystem sink,
-    #    plus its own STRICTER policy: reject ABSOLUTE symlink targets (a source tarball must not
-    #    ship one), which the shared cursor deliberately leaves to the consumer.
-    var cur = tar_open_auto(raw, sz);
-    if (cur == 0) { return 0 - SRC_ERR_DECOMPRESS; }
+    # 2. sankoch's tar cursor: sniffs the envelope (gzip/xz/bzip2/zstd/LZ4), decompresses in RAM up to
+    #    our own limit (tar_open_auto alone stops at 16 MiB), and parses ustar/v7 with PAX + GNU long
+    #    names, header-checksum validation, and path/symlink traversal safety — all in-library. takumi
+    #    supplies only the filesystem sink, plus its own STRICTER policy: reject ABSOLUTE symlink
+    #    targets (a source tarball must not ship one), which the cursor leaves to the consumer.
+    var cur = tar_open_auto_capped_via(_scratch, raw, sz, max);
+    if (cur == 0 - SANKOCH_ERR_OUTPUT_LIMIT) { return 0 - SRC_ERR_TOO_LARGE; }
+    if (cur == 0 - SANKOCH_ERR_OOM) { return 0 - SRC_ERR_NO_MEMORY; }
+    if (cur <= 0) { return 0 - SRC_ERR_DECOMPRESS; }
 
     var count = 0;
     var r = tar_next(cur);
@@ -414,10 +432,11 @@ fn _src_extract(raw, sz, dest_dir_cstr) {
     # archive, is BAD_MAGIC — a real source tarball always has entries.
     if (r < 0) {
         var e = 0 - r;
-        if (e == TAR_ERR_UNSAFE) { return 0 - SRC_ERR_UNSAFE_PATH; }
-        if (e == TAR_ERR_UNSUPPORTED) { return 0 - SRC_ERR_UNSUPPORTED; }
-        if (e == TAR_ERR_TRUNCATED) { return 0 - SRC_ERR_TRUNCATED; }
-        if (e == TAR_ERR_DECOMPRESS) { return 0 - SRC_ERR_DECOMPRESS; }
+        if (e == SANKOCH_ERR_TAR_UNSAFE) { return 0 - SRC_ERR_UNSAFE_PATH; }
+        if (e == SANKOCH_ERR_TAR_UNSUPPORTED) { return 0 - SRC_ERR_UNSUPPORTED; }
+        if (e == SANKOCH_ERR_TAR_TRUNCATED) { return 0 - SRC_ERR_TRUNCATED; }
+        if (e == SANKOCH_ERR_TAR_DECOMPRESS) { return 0 - SRC_ERR_DECOMPRESS; }
+        if (e == SANKOCH_ERR_TAR_OOM) { return 0 - SRC_ERR_NO_MEMORY; }
         if (count == 0) { return 0 - SRC_ERR_BAD_MAGIC; }
         return 0 - SRC_ERR_BAD_HEADER;
     }

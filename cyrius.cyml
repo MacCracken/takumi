@@ -11,7 +11,16 @@ entry = "src/main.cyr"
 output = "takumi"
 
 [deps]
-stdlib = ["string", "fmt", "alloc", "vec", "str", "slice", "syscalls", "io", "args", "assert", "hashmap", "tagged", "fs", "freelist", "ct", "keccak", "chrono", "process", "bayan", "random", "thread_local", "thread", "sankoch", "net", "tls", "fdlopen", "dynlib", "mmap", "async", "sandhi"]
+stdlib = ["string", "fmt", "alloc", "vec", "str", "slice", "syscalls", "io", "args", "assert", "hashmap", "tagged", "fs", "freelist", "ct", "keccak", "chrono", "process", "bayan", "random", "thread_local", "thread", "net", "tls", "fdlopen", "dynlib", "mmap", "async", "sandhi"]
+
+# Not the stdlib's sankoch: cyrius 6.7.18 carries 2.8.9, whose tarball reader stops at 16 MiB of tar
+# whatever its caller allows. The tar profile has every envelope a source uses, and the DEFLATE that
+# a .ark needs.
+[deps.sankoch]
+git = "https://github.com/MacCracken/sankoch.git"
+path = "../sankoch"
+tag = "2.10.1"
+modules = ["dist/sankoch-tar.cyr"]
 
 [deps.sigil]
 git = "https://github.com/MacCracken/sigil.git"

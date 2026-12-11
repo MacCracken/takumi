@@ -307,8 +307,11 @@ fn _cli_build_one(r, name, patch_dir, out_dir, cfg, seed) {
     var entries = create_file_list(bcx_package_dir(ctx));
     var man = create_ark_manifest(r, entries, "x86_64", resolve_build_epoch(clock_epoch_secs()));
     var apath = _ark_out_path(out_dir, name, man_version(man));
-    if (ark_write(man, entries, bcx_package_dir(ctx), apath, seed) != 0) {
+    var wrote = ark_write(man, entries, bcx_package_dir(ctx), apath, seed);
+    if (wrote != 0) {
         _cli_say2("build: packaging failed: ", name);
+        if (wrote == 0 - 5) { _cli_say2("  ", "its files total more than 2000 MiB, the limit for one package"); }
+        if (wrote == 0 - 6) { _cli_say2("  ", "not enough memory"); }
         var bad = ark_first_problem(entries);
         if (bad != 0) {
             var sb = str_builder_new();
