@@ -102,7 +102,7 @@ generates the matching CFLAGS/LDFLAGS:
 
 | Flag | CFLAGS/LDFLAGS | Effect |
 |------|----------------|--------|
-| `pie` | `-fPIE -pie` | Position-Independent Executable (ASLR) |
+| `pie` | none if `cc` makes PIE by default, else `-fPIE -pie` ([ADR 0017](docs/adr/0017-pie-follows-the-compiler.md)) | Position-Independent Executable (ASLR) |
 | `relro` | `-Wl,-z,relro` | RELRO (GOT protection) |
 | `fullrelro` | `-Wl,-z,relro,-z,now` | Full RELRO (implies relro + bindnow) |
 | `fortify` | `-D_FORTIFY_SOURCE=2` | Buffer-overflow detection |

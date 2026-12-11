@@ -7,9 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-⚠ **Needs sankoch's next release first** (`[deps.sankoch]`, below). Until its tag is public, a default build fails
-at `cyrius deps`; `CYRIUS_LOCAL=sankoch` builds against a sibling checkout. `cyrius.lock` has not been
-regenerated yet.
+## [1.1.6] - 2026-12-10
 
 ### Fixed
 
@@ -20,13 +18,20 @@ regenerated yet.
 - `ark_read` stopped at the same 16 MiB. It reads whatever `ark_write` produces.
 - **A package over the limit is refused when it is built**, with that reason. takumi used to write it, and no ark
   could read it.
+- **`pie` broke packages that link shared libraries.** Its `-pie` went into every link, and after `-shared` that
+  makes the linker look for a `main()`. takumi now asks `cc` whether it makes PIE programs by default, as zugot's gcc
+  does, and then adds nothing. Where it does not, the flags stay and a warning says so, so no program loses the
+  protection unnoticed ([ADR 0017](docs/adr/0017-pie-follows-the-compiler.md)).
+- **A step could not hard-link a file from one directory to another**, or rename it there ("Invalid cross-device
+  link"). The sandbox refused it even inside the build root. It is allowed there now, and still refused in or out
+  (Linux 5.19; [ADR 0012](docs/adr/0012-landlock-fs-confinement.md)).
 
 ### Changed
 
 - **The limit for a source, what it unpacks to, and a package's files is 2000 MiB, up from 256.** `linux`, `gcc`,
   `glibc`, `binutils`, `boost`, `nodejs`, `linux-firmware` and `amd-ucode` were over the old one. It is not a
-  round 2 GiB because ark reads a package into one block, and its allocator's largest is 2 GiB. ⚠ ark 1.5.3 and
-  earlier cannot install a package with more than 16 MiB of files.
+  round 2 GiB because ark reads a package into one block, and its allocator's largest is 2 GiB. ⚠ ark 1.5.4 is
+  the first that can install a package with more than 16 MiB of files.
 - **Memory goes back to the system after each unpack and each package** (`src/scratch.cyr`). It used to stay with
   takumi until the end of the run, under the compilers it starts. Unpacking `linux` peaks at 1.5 GB, and
   `amd-ucode`, an 886 MB download, at 2.7 GB. Writing a package of 2000 MiB that does not compress peaks at
@@ -34,7 +39,7 @@ regenerated yet.
 - **A failed unpack says when size was the reason**: "the source is larger than 2000 MiB, or unpacks to more than
   that". "decompression failed (damaged or truncated)" now means only that. New `SRC_ERR_NO_MEMORY`.
   `ark_write` returns -5 for a package over the limit and -6 for no memory.
-- **sankoch is a `[deps]` entry of its own**, the `tar` profile, not cyrius's stdlib copy. cyrius 6.7.18 carries
+- **sankoch 2.10.1 is a `[deps]` entry of its own**, the `tar` profile, not cyrius's stdlib copy. cyrius 6.7.18 carries
   2.8.9, which has no way to raise the limit for a tarball. Go back to the stdlib copy once cyrius carries a
   newer one.
 - ⚠ **Packages differ byte for byte from 1.1.5's**, because the newer sankoch compresses a little better. The
@@ -48,21 +53,27 @@ regenerated yet.
 
 ### Verification
 
-- `cyrius test`: 1074 → **1146 passed, 0 failed**. New: a 17 MiB source in gzip, xz, bzip2 and zstd, each held to
+- `cyrius test`: 1074 → **1172 passed, 0 failed**. New: a 17 MiB source in gzip, xz, bzip2 and zstd, each held to
   its size and to one byte less; a 257 MiB one; an LZ4 source; a 17 MiB package written and read back; one a byte
-  over the limit refused; the scratch allocator, and that nothing is held after a success or a failure. Twelve
-  mutants of the new code each fail a test.
+  over the limit refused; the scratch allocator, and that nothing is held after a success or a failure; a shared
+  library and a program built with `pie`; links and renames inside the build root, and refused into it and out of
+  it. Nineteen mutants of the new code each fail a test.
 - **The eight `base/` sources above unpack with every file the same** as Python's `tarfile` reads it (367,155
   files): `linux` in 35 s, `gcc` in 27 s, `linux-firmware` in 71 s.
 - **Real builds in the sandbox:** 26 of the 27 blocked zugot recipes build and install with ark; `ai/ifran` unpacks
-  but needs a network to compile. `bash` 5.3 builds. `coreutils` 9.11 unpacks, and then fails to link
-  `libstdbuf.so`, because its `pie` flag reaches a shared library. A package of exactly 2000 MiB builds, and ark
-  installs it with the same bytes; one a byte larger is refused.
+  but needs a network to compile. A package of exactly 2000 MiB builds, and ark installs it with the same bytes; one
+  a byte larger is refused.
+- **52 `base/` libraries: 22 built with 1.1.5, 39 with this.** `brotli`, `c-ares`, `lvm2`, `mimalloc`, `nspr`, `openssl` and
+  `python` failed on `pie`, and `e2fsprogs` on hard links. The other 9 could not be downloaded the first time. Every
+  program in all 39 is position-independent. The 13 that are left fail for reasons of their own, listed in zugot's
+  roadmap.
+- **`coreutils` 9.11 builds with `pie` set**, and its own tests go from 6 failures and 2 errors to 1 failure (557 pass,
+  175 skipped). That one wants to write to `/tmp`, which the sandbox refuses on purpose.
 - Benchmarks, median of 3 runs: `extract_tar_gz_10x400` 257.2 → 192.5 µs, `extract_tar_xz_10x400` 289.5 → 267.2 µs,
   `ark_write_26_files_signed` 3.110 → 2.996 ms, `create_file_list_26_files` 241.0 → 240.3 µs. The gains come from
   the newer sankoch; mapping and unmapping the buffers costs about 15 µs of them.
 - `scripts/integration.sh` passes, the local zugot sweep included (566 of 571 recipes validate, as before).
-- Binary: 3,283,648 → 3,096,728 B, because the `tar` profile leaves out codecs takumi does not use.
+- Binary: 3,283,648 → 3,097,080 B, because the `tar` profile leaves out codecs takumi does not use.
 
 ## [1.1.5] - 2026-12-10
 

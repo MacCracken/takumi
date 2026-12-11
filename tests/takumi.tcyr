@@ -1004,6 +1004,68 @@ fn _fm_mkfifo(path) {
     return exec_vec(a);
 }
 
+# Run `step` in /tmp/takumi-ll-test, confined to its root/ directory. Its exit code.
+fn _ll_step(step) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "PATH=/usr/bin:/bin; cd /tmp/takumi-ll-test || exit 99; ");
+    str_builder_add_cstr(sb, step);
+    var a = vec_new();
+    vec_push(a, "/bin/sh"); vec_push(a, "-c"); vec_push(a, str_cstr(str_builder_build(sb)));
+    return exec_vec_sandboxed(a, sbcfg_new(0, 1, 1, "/tmp/takumi-ll-test/root", 60000));
+}
+
+# `pie` and the compiler's default (ADR 0017).
+fn test_pie_default() {
+    test_group("pie: what the compiler does by default");
+    assert_eq(_cc_pie_of("/nonexistent/cc"), CC_PIE_UNKNOWN, "no compiler -> unknown");
+    assert_eq(_cc_pie_of("false"), CC_PIE_UNKNOWN, "one that fails -> unknown");
+    assert_eq(_cc_pie_of("true"), CC_PIE_UNKNOWN, "one that says nothing -> unknown");
+    var mine = _cc_pie_of("cc");
+    var have = vec_new();
+    vec_push(have, "/bin/sh"); vec_push(have, "-c"); vec_push(have, "PATH=/usr/bin:/bin; command -v cc > /dev/null");
+    if (exec_vec(have) == 0) {
+        assert(mine != CC_PIE_UNKNOWN, "a cc that is there gives an answer");
+        assert_eq(_cc_pie_of("cc -fPIE"), CC_PIE_DEFAULT, "a PIE compiler -> default");
+        assert_eq(_cc_pie_of("cc -fno-pie"), CC_PIE_NO, "a fixed-address one -> no");
+        assert_eq(_cc_pie_of("cc -fPIC"), CC_PIE_NO, "PIC is not PIE");
+    }
+    assert_eq(cc_pie(), mine, "cc_pie asks about cc");
+    assert_eq(_cc_pie, mine, "and remembers");
+
+    test_group("pie: left out only when it is the default");
+    var h = vec_new();
+    vec_push(h, HF_PIE); vec_push(h, HF_FULL_RELRO); vec_push(h, HF_FORTIFY);
+    var d = _hardening_for_cc(h, CC_PIE_DEFAULT);
+    assert(str_eq_cstr(generate_cflags(d, 0), "-D_FORTIFY_SOURCE=2"), "default: no -fPIE");
+    assert(str_eq_cstr(generate_ldflags(d, 0), "-Wl,-z,relro,-z,now"), "default: no -pie, the rest stays");
+    assert_eq(vec_len(h), 3, "the recipe's own list is not touched");
+    assert(str_eq_cstr(generate_ldflags(_hardening_for_cc(h, CC_PIE_NO), 0), "-pie -Wl,-z,relro,-z,now"), "not the default: -pie");
+    assert(str_eq_cstr(generate_cflags(_hardening_for_cc(h, CC_PIE_UNKNOWN), 0), "-fPIE -D_FORTIFY_SOURCE=2"), "unknown: -fPIE");
+
+    if (mine != CC_PIE_DEFAULT) {
+        println("  SKIPPED: no compiler here that makes PIE by default");
+    } else {
+        test_group("pie: a shared library and a program, built as a recipe builds them");
+        _ups_rm();
+        sys_mkdir(_ups_root(), 0x1FF);
+        var make = str_builder_new();
+        str_builder_add_cstr(make, "echo 'int g; int f(void) { return g++; }' > l.c\n");
+        str_builder_add_cstr(make, "echo 'int f(void); int main(void) { return f(); }' > m.c\n");
+        str_builder_add_cstr(make, "cc $CFLAGS -fPIC -shared -o liba.so l.c $LDFLAGS || exit 1\n");
+        str_builder_add_cstr(make, "cc -fPIC -shared $CFLAGS -o libb.so l.c $LDFLAGS || exit 2\n");
+        str_builder_add_cstr(make, "cc $CFLAGS -o m m.c l.c $LDFLAGS || exit 3\n");
+        str_builder_add_cstr(make, "[ $(od -An -tu1 -j16 -N1 m) = 3 ] || exit 4\n./m");
+        var pr = recipe_new(pkg_new("pie", "1.0", "d", "MIT", vec_new(), 1, "x86_64"), src_new_local(vec_new()),
+          dep_new(vec_new(), vec_new()), bld_new(0, str_cstr(str_builder_build(make)), 0, 0, 0, 0), sec_new(h, 0, 0));
+        var pc = stage_build_dirs(_ups_root(), "/tmp/takumi-unpack-test/out", "pie", 0, pr);
+        var pe = exec_build(pc, 1000, sbcfg_new(0, 0, 0, 0, SANDBOX_TIMEOUT_MS));
+        assert_eq(ble_status(pe), BS_COMPLETE, "both link, and the program is ELF type 3, position-independent");
+        if (ble_status(pe) != BS_COMPLETE) { println(ble_fail_msg(pe)); }
+        _ups_rm();
+    }
+    return 0;
+}
+
 fn main() {
     alloc_init();
 
@@ -3139,6 +3201,7 @@ fn main() {
 
     test_unpack_source();
     test_past_16_mib();
+    test_pie_default();
 
     test_group("verify_source_hash");
     var vpath = "/tmp/takumi-verify.bin";
@@ -3325,6 +3388,28 @@ fn main() {
     assert_eq(_ll_dev() & LL_MAKE_CHAR, 0, "dev mask has no MAKE_CHAR (no mknod)");
     assert_eq(_ll_dev() & LL_MAKE_BLOCK, 0, "dev mask has no MAKE_BLOCK");
     assert_eq(_ll_dev() & LL_REMOVE_FILE, 0, "dev mask has no REMOVE_FILE");
+    # Linking and moving between directories: allowed inside the build root only.
+    assert(_ll_refer() == 0 || _ll_refer() == LL_REFER, "_ll_refer -> the right, or nothing");
+    assert_eq(_ll_rw() & LL_REFER, 0, "RW mask is ABI 1: REFER is added where the kernel has it");
+    assert_eq(_ll_dev() & LL_REFER, 0, "dev mask has no REFER");
+    if (fs_av == 0 || _ll_refer() == 0) {
+        println("  SKIPPED: links between directories need Landlock ABI 2");
+    } else {
+        var ll = vec_new();
+        vec_push(ll, "/bin/sh"); vec_push(ll, "-c");
+        vec_push(ll, "rm -rf /tmp/takumi-ll-test; mkdir -p /tmp/takumi-ll-test/root/a /tmp/takumi-ll-test/root/b /tmp/takumi-ll-test/out; echo x > /tmp/takumi-ll-test/root/a/f; echo y > /tmp/takumi-ll-test/out/f");
+        assert_eq(exec_vec(ll), 0, "stage the link test");
+        assert_eq(_ll_step("ln root/a/f root/b/g && [ root/a/f -ef root/b/g ]"), 0, "a hard link into another directory");
+        assert_eq(_ll_step("i=$(stat -c %i root/a/f) && mv root/a/f root/b/h && [ $(stat -c %i root/b/h) = $i ]"), 0, "a rename into another directory, not a copy");
+        assert(_ll_step("ln out/f root/b/in") != 0, "no link from outside into the root");
+        assert(_ll_step("ln root/b/h out/h") != 0, "no link out of the root");
+        assert(_ll_step("mv root/b/h out/h") != 0, "no move out of the root");
+        assert(_ll_step("mv out/f root/b/in") != 0, "no move in: the source cannot be removed");
+        assert_eq(_ll_step("[ -e out/f ] && [ ! -e out/h ]"), 0, "outside, nothing changed");
+        var llrm = vec_new();
+        vec_push(llrm, "/bin/rm"); vec_push(llrm, "-rf"); vec_push(llrm, "/tmp/takumi-ll-test");
+        exec_vec(llrm);
+    }
     # SbCfg policy round-trips its fields.
     var tcfg = sbcfg_new(1, 1, 1, "/tmp/x", 4242);
     assert_eq(load64(tcfg + SBC_ISOLATE), 1, "cfg isolate");

@@ -72,9 +72,9 @@ Landlock, transparently.
 
 ## Scope / non-goals (this bite)
 
-- Governs the **ABI-1** access set (5.13). `REFER`/`TRUNCATE`/`IOCTL_DEV`
-  (ABI 2–4) are not separately governed — write protection already covers the
-  cases they'd add for our policy.
+- Governs the **ABI-1** access set (5.13), and since 1.1.6 `REFER` (see the second
+  amendment). `TRUNCATE`/`IOCTL_DEV` (ABI 3 and 5) are not separately governed — write
+  protection already covers the cases they'd add for our policy.
 - **No seccomp** syscall filtering yet; no PID/mount namespace; fixed timeout.
   Still hermeticity + confinement hardening, **not** a containment boundary
   against malicious recipes (recipes are trusted, sources sha-pinned).
@@ -102,3 +102,14 @@ build trees + DESTDIR live under it), `TMPDIR` is pointed inside the build dir s
 build-tool scratch stays confined, and `/dev` is narrowed to **read/write of
 existing nodes** (no `MAKE_*`/`REMOVE_*`). Per-step apply failure is now surfaced
 (stderr warning) and, under `--require-sandbox`, fail-closed (SEC-08).
+
+## Amendment (1.1.6): links and renames between directories
+
+Landlock treats `REFER` (ABI 2, Linux 5.19) unlike its other rights: a ruleset that does not handle it
+**denies** it. So a step could not hard-link a file from one directory of the build root to another, or rename
+it there. `link()` and `rename()` failed with "Invalid cross-device link". `mv` hid that by copying, and `ln` did not:
+`e2fsprogs` could not be built.
+
+The ruleset now handles `REFER` where the kernel has it, and grants it on the build root alone. A file still cannot
+be linked or moved into the build root, or out of it, and the tests check all four ways. On ABI 1 nothing can grant
+it, and such a step still fails.

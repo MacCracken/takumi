@@ -95,15 +95,13 @@ items filed as **agnos 1.51.x (c)/(d)/(e)**. Today every build step runs via
       Nothing in zugot needs more today.
 - [ ] Fuzz harness for the tar/PAX/GNU + `.ark` parsers — blocked on a Cyrius
       AFL/libFuzzer equivalent (re-check when the toolchain ships one).
-- [x] gzip multi-member grow-retry (SEC-18). sankoch grows the buffer, and the suite now unpacks a 17-member
-      and a 256-member `.tar.gz`.
+- [x] gzip multi-member grow-retry (SEC-18). sankoch grows the buffer, and the suite now unpacks
+      `.tar.gz` files of 18 and of more than 250 members.
 - [ ] **`[deps.sigil]` does nothing.** It asks for 3.14.0, but the stdlib's own `sigil` leaf (3.13.15) wins, and
       every build warns "refusing to overwrite stdlib leaf 'sigil'". Drop the entry, or stop the leaf being
       pulled in.
 - [ ] **Two takumi runs at once destroy each other's work**: the build root is always `/tmp/takumi-build`, and the
       test suite deletes it. It needs a path per run, or a lock.
-- [ ] **`pie` reaches shared libraries.** `-pie` goes into `LDFLAGS` for every link, so a package that also links a
-      `.so` through `LDFLAGS` fails. `coreutils` does, at `libstdbuf.so`.
 
 ## Cyrius pin bumps (filed by cyrius)
 

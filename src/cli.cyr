@@ -23,7 +23,7 @@
 
 # Single source of the CLI version string. Keep in sync with VERSION,
 # cyrius.cyml, and the src/package.cyr builder stamp.
-fn takumi_version() { return "1.1.5"; }
+fn takumi_version() { return "1.1.6"; }
 
 # --- small output helpers ---------------------------------------------
 
@@ -382,6 +382,16 @@ fn _cli_sandbox_report(require) {
     return sbcfg_new(isolate, confine, require, _cli_build_root(), SANDBOX_TIMEOUT_MS);
 }
 
+# 1 if any recipe to be built asks for `pie`.
+fn _cli_any_pie(map, order) {
+    var i = 0;
+    while (i < vec_len(order)) {
+        if (vec_find(sec_hardening(recipe_security(map_get(map, vec_get(order, i)))), HF_PIE) >= 0) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
 # Execute the build for each recipe in topo order (called when --execute is set,
 # after validation + ordering succeeded). Default is fail-closed: the first
 # failure stops the run (exit 1). With `keep_going` = 1, every package is
@@ -400,6 +410,10 @@ fn _cli_build_execute(map, order, patch_dir, keep_going, require, seed) {
     }
 
     var total = vec_len(order);
+    if (_cli_any_pie(map, order) == 1 && cc_pie() == CC_PIE_NO) {
+        println("build: WARNING: cc does not make PIE programs by default, so `pie` adds -pie to every link;");
+        println("  a package that links a shared library with LDFLAGS will fail (ADR 0017)");
+    }
     var built = 0;
     var failed = 0;
     var skipped = 0;

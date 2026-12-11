@@ -138,7 +138,8 @@ source is a plain file. Before each phase, takumi exports a fixed prelude:
 - `PKG` and `DESTDIR` — the **fake-root** to install into. **Install into
   `$PKG`/`$DESTDIR`, never into `/`.** takumi packages exactly what lands here.
 - `CFLAGS` / `LDFLAGS` — hardening flags generated from `[security]` plus your
-  `cflags`/`ldflags`.
+  `cflags`/`ldflags`. `pie` adds none when `cc` makes PIE programs by default
+  ([ADR 0017](../adr/0017-pie-follows-the-compiler.md)).
 - `MAKEFLAGS=-j1`, `LC_ALL=C`, `umask 022` — reproducibility knobs.
 
 The whole build runs **unprivileged** and writes only into the fake-root — no

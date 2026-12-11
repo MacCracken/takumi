@@ -62,13 +62,69 @@ fn _sh_squote(s) {
     return str_cstr(str_builder_build(sb));
 }
 
+# The PATH every step gets. A fixed, standard one: the build execs with an empty
+# environment (ADR 0005), so without this even `gcc` can't find `cc1` (posix_spawnp
+# searches PATH). Baked (not inherited) to keep builds reproducible.
+fn _build_path() { return "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"; }
+
+# What the build's `cc` does when no flag says (ADR 0017).
+enum CcPie {
+    CC_PIE_UNASKED = 0;
+    CC_PIE_DEFAULT = 1;   # makes PIE programs by itself, and shared libraries when told -shared
+    CC_PIE_NO = 2;        # makes fixed-address programs
+    CC_PIE_UNKNOWN = 3;   # no `cc`, or one that would not answer
+}
+var _cc_pie = CC_PIE_UNASKED;
+
+# What the compiler command `cc` does, run as a step would run it: __PIE__ is defined
+# in a compilation that makes PIE code. One that is not comes back as it went in.
+fn _cc_pie_of(cc) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "export PATH=");
+    str_builder_add_cstr(sb, _sh_squote(_build_path()));
+    str_builder_add_cstr(sb, "; o=$(echo __PIE__ | ");
+    str_builder_add_cstr(sb, cc);
+    str_builder_add_cstr(sb, " -E -P -x c - 2>/dev/null) || exit 3; ");
+    str_builder_add_cstr(sb, "case \"$o\" in '') exit 3;; *__PIE__*) exit 2;; *) exit 1;; esac");
+    var args = vec_new();
+    vec_push(args, "/bin/sh");
+    vec_push(args, "-c");
+    vec_push(args, str_cstr(str_builder_build(sb)));
+    var r = exec_vec(args);
+    if (r == CC_PIE_DEFAULT || r == CC_PIE_NO) { return r; }
+    return CC_PIE_UNKNOWN;
+}
+
+# The same for `cc`, asked once a run.
+fn cc_pie() {
+    if (_cc_pie == CC_PIE_UNASKED) { _cc_pie = _cc_pie_of("cc"); }
+    return _cc_pie;
+}
+
+# The hardening flags to pass on, given what `cc` does by itself. `pie` is left out
+# when it is the default: naming it again adds nothing to a program, and breaks a
+# shared library, because the last of `-shared … -pie` wins, as it does of
+# `-fPIC … -fPIE`. Anything less certain keeps it.
+fn _hardening_for_cc(flags, pie) {
+    if (pie != CC_PIE_DEFAULT) { return flags; }
+    var out = vec_new();
+    var i = 0;
+    while (i < vec_len(flags)) {
+        if (vec_get(flags, i) != HF_PIE) { vec_push(out, vec_get(flags, i)); }
+        i = i + 1;
+    }
+    return out;
+}
+
 # The `export KEY='VALUE' && …` prelude run before every step: the fake-root
 # (PKG/DESTDIR), hardening CFLAGS/LDFLAGS, plus reproducibility knobs.
 fn _build_env_prelude(ctx) {
     var sec = recipe_security(bcx_recipe(ctx));
     var pkgdir = bcx_package_dir(ctx);
-    var cflags = str_cstr(generate_cflags(sec_hardening(sec), sec_cflags(sec)));
-    var ldflags = str_cstr(generate_ldflags(sec_hardening(sec), sec_ldflags(sec)));
+    var flags = sec_hardening(sec);
+    if (vec_find(flags, HF_PIE) >= 0) { flags = _hardening_for_cc(flags, cc_pie()); }
+    var cflags = str_cstr(generate_cflags(flags, sec_cflags(sec)));
+    var ldflags = str_cstr(generate_ldflags(flags, sec_ldflags(sec)));
     var sb = str_builder_new();
     str_builder_add_cstr(sb, "export PKG=");
     str_builder_add_cstr(sb, _sh_squote(pkgdir));
@@ -78,10 +134,8 @@ fn _build_env_prelude(ctx) {
     str_builder_add_cstr(sb, _sh_squote(cflags));
     str_builder_add_cstr(sb, "\nexport LDFLAGS=");
     str_builder_add_cstr(sb, _sh_squote(ldflags));
-    # A fixed, standard PATH: the build execs with an empty environment (ADR
-    # 0005), so without this even `gcc` can't find `cc1` (posix_spawnp searches
-    # PATH). Baked (not inherited) to keep builds reproducible.
-    str_builder_add_cstr(sb, "\nexport PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'");
+    str_builder_add_cstr(sb, "\nexport PATH=");
+    str_builder_add_cstr(sb, _sh_squote(_build_path()));
     # TMPDIR inside the build dir so build-tool scratch stays within the Landlock
     # read-write root (writes are confined to the build root, not all /tmp).
     str_builder_add_cstr(sb, "\nexport TMPDIR=");

@@ -190,6 +190,7 @@ enum LandlockFs {
     LL_MAKE_FIFO = 1024;
     LL_MAKE_BLOCK = 2048;
     LL_MAKE_SYM = 4096;
+    LL_REFER = 8192;   # ABI 2 / kernel 5.19: link or rename into another directory
 }
 
 enum LandlockMisc {
@@ -214,6 +215,14 @@ fn _ll_rw() { return _ll_handled(); }
 # Device nodes: read/write existing nodes (/dev/null, /dev/zero, …) only — no
 # create/remove/mknod rights on /dev (SEC-15).
 fn _ll_dev() { return LL_READ_FILE | LL_WRITE_FILE; }
+
+# LL_REFER where the kernel has it, else 0. A ruleset that does not handle it denies
+# every hard link and rename from one directory to another ("Invalid cross-device
+# link"), even between two that it lets the step write. `make` rules do both.
+fn _ll_refer() {
+    if (sys_landlock_create_ruleset(0, 0, LL_CREATE_RULESET_VERSION) >= 2) { return LL_REFER; }
+    return 0;
+}
 
 # Add one PATH_BENEATH rule (open an O_PATH fd to `path`, grant `allowed`).
 # Returns 0, or 0 - 1 if the path can't be opened or the rule is rejected.
@@ -260,14 +269,17 @@ fn sandbox_fs_available() {
 fn _sandbox_apply_landlock(build_root) {
     var root = build_root;
     if (root == 0) { root = "/tmp"; }
+    # Everything the ruleset governs, and all of it granted in the build root alone. So a
+    # file can be linked or moved between directories there, and still not in or out.
+    var all = _ll_rw() | _ll_refer();
     var attr = alloc(8);
-    store64(attr, _ll_handled());
+    store64(attr, all);
     var rfd = sys_landlock_create_ruleset(attr, 8, 0);
     if (rfd < 0) { return 0 - 1; }
     # A broken (partial) ruleset would wedge the build, so any add failure
     # aborts confinement rather than restricting with a half-built policy.
     if (_sandbox_landlock_add(rfd, "/", _ll_ro()) != 0) { sys_close(rfd); return 0 - 1; }
-    if (_sandbox_landlock_add(rfd, root, _ll_rw()) != 0) { sys_close(rfd); return 0 - 1; }
+    if (_sandbox_landlock_add(rfd, root, all) != 0) { sys_close(rfd); return 0 - 1; }
     if (_sandbox_landlock_add(rfd, "/dev", _ll_dev()) != 0) { sys_close(rfd); return 0 - 1; }
     if (sys_prctl(LL_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0) { sys_close(rfd); return 0 - 1; }
     var ret = sys_landlock_restrict_self(rfd, 0);
