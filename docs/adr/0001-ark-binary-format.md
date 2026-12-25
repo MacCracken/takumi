@@ -49,7 +49,7 @@ Key choices and rationale:
 2. **Self-contained, symmetric escaping.** bayan delimits escaped
    basic strings correctly but does **not** un-escape, so `ark_write`
    escapes (`\`, `"`, newline, tab, CR) and `ark_read` un-escapes — we
-   never depend on bayan to un-escape. Verified against bayan 2.3.1.
+   never depend on bayan to un-escape. (No longer so: see the 1.1.7 amendment.)
 
 3. **DEFLATE at a pinned level (6) via stdlib `sankoch`.** The level is
    a constant, also recorded in the header and asserted on read.
@@ -127,3 +127,18 @@ to 2. takumi writes v2 only. The layout above is v1, which the readers still acc
 
 It also corrects *Format evolution* above. The reserved bits were not safe to use in v1, because no v1
 reader refuses a bit it does not know. v2 readers do.
+
+## Amendment (1.1.7): manifest strings, and a size nobody checked
+
+bayan un-escapes basic strings itself since 1.5.3, so *Self-contained, symmetric escaping* above no longer holds on
+the reading side. `ark_read` un-escaped a second time, and a manifest string with a backslash before `n`, `t`, `r`,
+`"` or another backslash came back changed. It leaves that to bayan now, and splits `groups` and `depends` with
+bayan's array parser. The bytes that `ark_write` produces are the same.
+
+It also refuses two manifests that `ark_write` never makes, because it could not give them back as they are written:
+one with a NUL in a string (`\u0000`), where a cstring ends, and one where `groups` or `depends` is not an array of
+quoted strings.
+
+The 0.11.4 amendment says that every length is validated. One was not: the size of a file in the index, which
+decides how many bytes of the data block are hashed for it. A package with a size larger than what is left, or a
+negative one, made `ark_read` read outside the block. It is held to the block now.

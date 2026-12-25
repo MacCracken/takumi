@@ -20,7 +20,7 @@ reads only the header. Recipes live in the
 
 ```toml
 [package]
-name = "hello"            # required; safe name (letters, digits, - _ + .)
+name = "hello"            # required; safe name (letters, digits, - _ .)
 version = "2.12.1"        # required
 description = "GNU hello" # required
 license = "GPL-3.0-only"  # required
@@ -60,7 +60,12 @@ ldflags = "-Wl,--as-needed"
 ```
 
 The source kind, name safety, `https://` scheme, and sha256 format are validated
-strictly — malformed recipes are rejected early (`takumi validate`).
+strictly — malformed recipes are rejected early (`takumi validate`). So are the
+lists: `groups`, `patches`, `runtime`, `build` and `hardening` are TOML arrays of
+names in double or single quotes. One with a comma or a bracket missing is
+refused, and so is a string that holds a NUL. `list`, `order` and `build` say so
+too, with the path of the recipe, and exit `1`: `order` and `build` print no order
+then, and nothing is built.
 
 ## The CLI
 

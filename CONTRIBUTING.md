@@ -5,7 +5,7 @@ Takumi is the package build system for AGNOS. Contributions are welcome.
 ## Development Setup
 
 Takumi is written in **Cyrius** (toolchain pinned in `cyrius.cyml`; currently
-6.2.20). The original Rust implementation is kept under `rust-old/` for
+6.7.24). The original Rust implementation is kept under `rust-old/` for
 historical reference only.
 
 ```bash
@@ -18,6 +18,9 @@ cyrius build src/main.cyr build/takumi
 
 # Test
 cyrius test tests/takumi.tcyr
+
+# Damaged packages, archives and recipes (the same rounds every run)
+cyrius fuzz --poison=ab tests/takumi.fcyr
 
 # Benchmarks
 cyrius bench tests/takumi.bcyr
@@ -52,8 +55,8 @@ cyrius test tests/takumi.tcyr
 - Always call `alloc_init()` before any `alloc()` path (including tests).
 - Add tests (`tests/*.tcyr`) and benchmarks (`tests/*.bcyr`) for new code;
   benchmark before and after performance-related changes.
-- Keep the version in sync across `VERSION`, `cyrius.cyml`, the `src/package.cyr`
-  builder stamp, `takumi_version()` in `src/cli.cyr`, and the zugot recipe.
+- Keep the version in sync across `VERSION`, `takumi_version()` in
+  `src/package.cyr` (a test compares the two), and the zugot recipe.
 
 See `CLAUDE.md` for the full development process and work loop.
 

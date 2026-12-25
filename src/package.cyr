@@ -223,9 +223,20 @@ fn sum_installed_size(entries) {
 # `resolve_build_epoch(clock_epoch_secs())` (see below) so the timestamp
 # is reproducible when the operator pins it.
 #
-# The builder string is hardcoded "takumi/1.0.0" — it's takumi's own
-# identity stamp in every manifest, not a tunable.
+# The builder string is "takumi/<version>" — takumi's own identity stamp in
+# every manifest, not a tunable.
 # ---------------------------------------------------------------------------
+
+# takumi's version, for the builder stamp and for `takumi version`. The only copy
+# in the source: keep it equal to VERSION (a test compares them).
+fn takumi_version() { return "1.1.7"; }
+
+fn _builder_stamp() {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "takumi/");
+    str_builder_add_cstr(sb, takumi_version());
+    return str_cstr(str_builder_build(sb));
+}
 
 # Strict non-negative decimal parse of a cstr. Returns the value, or -1 on a
 # null/empty string or any non-digit byte (so a malformed env value is rejected
@@ -272,7 +283,7 @@ fn create_ark_manifest(recipe, entries, default_arch_cstr, build_date_secs) {
     man_set_arch(m, arch);
     man_set_size_installed(m, sum_installed_size(entries));
     man_set_build_date(m, build_date_secs);
-    man_set_builder(m, "takumi/1.0.0");
+    man_set_builder(m, _builder_stamp());
     man_set_source_url(m, src_url(src));
     man_set_source_hash(m, src_sha256(src));
     man_set_license(m, pkg_license(pkg));

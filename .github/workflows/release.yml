@@ -37,13 +37,15 @@ jobs:
           # `|| true` masked a 404'd release asset as a silent no-op.
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          # Download first, then run: `curl … | sh` runs nothing and succeeds when the
+          # download fails.
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Build
         run: |
-          cyrius deps
+          cyrius deps --locked
           mkdir -p build
           cyrius build src/main.cyr build/${{ github.event.repository.name }}
 

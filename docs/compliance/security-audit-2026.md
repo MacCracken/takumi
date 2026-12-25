@@ -238,8 +238,10 @@ After remediation (§7), the **accepted** residual risk for 1.0 is:
   isolation.
 - **Tarball-bytes are adversarial-input** to the parser: the SEC-01/03 fixes
   close the known memory-safety holes; the parser remains hand-written C-style
-  code and should keep getting fuzz/bounds attention (a fuzz harness is blocked
-  on a Cyrius AFL/libFuzzer equivalent — tracked).
+  code and should keep getting fuzz/bounds attention. Since 1.1.7 CI runs a seeded
+  fuzz harness over it, the `.ark` reader and the recipe parser
+  (`tests/takumi.fcyr`). It is not guided by coverage: Cyrius has no AFL or
+  libFuzzer equivalent.
 - The privilege boundary for installation (writing to `/`) is downstream in
   `ark`/`shakti`, not takumi.
 
@@ -274,7 +276,8 @@ CRITICALs lead.
   `ARK_MAX_DATA` (256 MiB) + null-checked allocs → no OOB read / decompression-
   bomb OOM in the consumer), SEC-16 (manifest ints clamped non-negative on
   read). Regression test: a hash-valid but oversized-manifest-length `.ark` is
-  rejected (0), not OOB-read.
+  rejected (0), not OOB-read. *One field was missed: a file's size in the index,
+  which could still cause an OOB read. Fixed in 1.1.7, with tests and a fuzz harness.*
 - **0.11.5 — package signing / key management — DONE ✅**: SEC-02 —
   `--signing-key <path>` (64-hex ed25519 seed) threaded into `ark_write`;
   fail-closed on a bad key, loud UNSIGNED warning when absent. Signed `.ark`s

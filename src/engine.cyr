@@ -84,7 +84,9 @@ fn ble_fail_msg(e) { return load64(e + BLE_FAIL_MSG); }
 # TakumiBuildSystem — engine container. Owns:
 #   recipes_dir, build_root, output_dir (cstring paths),
 #   loaded_recipes (cstr-keyed map → BuildRecipe ptr),
-#   build_log (vec of BuildLogEntry ptr).
+#   build_log (vec of BuildLogEntry ptr),
+#   faults (vec of cstrings: "path: what is wrong", for the files that
+#   tbs_load_all_recipes refused).
 # ---------------------------------------------------------------------------
 
 enum TbsOff {
@@ -93,7 +95,8 @@ enum TbsOff {
     TBS_OUTPUT_DIR = 16;
     TBS_LOADED_RECIPES = 24;
     TBS_BUILD_LOG = 32;
-    TBS_SIZE = 40;
+    TBS_FAULTS = 40;
+    TBS_SIZE = 48;
 }
 
 fn tbs_new(recipes_dir, build_root, output_dir) {
@@ -103,6 +106,7 @@ fn tbs_new(recipes_dir, build_root, output_dir) {
     store64(s + TBS_OUTPUT_DIR, output_dir);
     store64(s + TBS_LOADED_RECIPES, map_new());
     store64(s + TBS_BUILD_LOG, vec_new());
+    store64(s + TBS_FAULTS, vec_new());
     return s;
 }
 
@@ -111,6 +115,7 @@ fn tbs_build_root(s) { return load64(s + TBS_BUILD_ROOT); }
 fn tbs_output_dir(s) { return load64(s + TBS_OUTPUT_DIR); }
 fn tbs_loaded_recipes(s) { return load64(s + TBS_LOADED_RECIPES); }
 fn tbs_build_log(s) { return load64(s + TBS_BUILD_LOG); }
+fn tbs_faults(s) { return load64(s + TBS_FAULTS); }
 
 fn tbs_recipe_count(s) { return map_size(tbs_loaded_recipes(s)); }
 fn tbs_get_recipe(s, name_cstr) { return map_get(tbs_loaded_recipes(s), name_cstr); }
@@ -127,9 +132,25 @@ fn _tbs_ends_with_cyml(name_cstr) {
     return 0;
 }
 
-# Recursive .cyml scan. Returns number of recipes loaded this call
-# (not counting errors — malformed recipes are silently skipped,
-# matching the Rust `warn!` + continue behavior).
+# Keep each fault of a file with the file's path.
+fn _tbs_add_faults(sys, path_cstr, faults) {
+    var i = 0;
+    while (i < vec_len(faults)) {
+        var sb = str_builder_new();
+        str_builder_add_cstr(sb, path_cstr);
+        str_builder_add_cstr(sb, ": ");
+        str_builder_add_cstr(sb, vec_get(faults, i));
+        vec_push(tbs_faults(sys), str_cstr(str_builder_build(sb)));
+        i = i + 1;
+    }
+    return 0;
+}
+
+# Recursive .cyml scan. Adds the number of recipes loaded to `count_box`.
+# A file with a fault is not loaded: its names or its dependencies are not what
+# was written. The caller finds it in tbs_faults. Any other file that gives
+# no recipe (a required field missing, for example) is skipped without a word.
+# The Rust version warned there, and went on.
 fn _tbs_walk(sys, dir_str, count_box) {
     var names = dir_list(dir_str);
     var n = vec_len(names);
@@ -141,8 +162,11 @@ fn _tbs_walk(sys, dir_str, count_box) {
         } else {
             var full_cstr = str_cstr(full);
             if (_tbs_ends_with_cyml(full_cstr) == 1) {
-                var recipe = recipe_parse_file(full_cstr);
-                if (recipe != 0) {
+                var faults = vec_new();
+                var recipe = recipe_parse_file_faults(full_cstr, faults);
+                if (vec_len(faults) > 0) {
+                    _tbs_add_faults(sys, full_cstr, faults);
+                } elif (recipe != 0) {
                     var name = pkg_name(recipe_package(recipe));
                     tbs_insert_recipe(sys, name, recipe);
                     store64(count_box, load64(count_box) + 1);

@@ -1066,6 +1066,339 @@ fn test_pie_default() {
     return 0;
 }
 
+# --- recipe text reaches the build as written --------------------------
+
+# Parse a recipe that has this text after a valid [package] and [source].
+fn _rt_parse(rest) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "[package]\nname = \"x\"\nversion = \"1\"\ndescription = \"d\"\nlicense = \"MIT\"\n");
+    str_builder_add_cstr(sb, "[source]\nurl = \"https://e.com/x.tar.gz\"\nsha256 = \"abc\"\n");
+    str_builder_add_cstr(sb, rest);
+    var c = str_cstr(str_builder_build(sb));
+    return recipe_parse_str(c, strlen(c));
+}
+
+# The runtime dependencies of a recipe that gives them as `array`.
+fn _rt_runtime(array) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "[depends]\nruntime = ");
+    str_builder_add_cstr(sb, array);
+    str_builder_add_cstr(sb, "\n");
+    return dep_runtime(recipe_depends(_rt_parse(str_cstr(str_builder_build(sb)))));
+}
+
+fn test_recipe_text() {
+    test_group("recipe_parse_str: a build step keeps its lines that start with '['");
+    var r = _rt_parse("[build]\ninstall = \"\"\"\n[ -f NEWS ] && cp NEWS $PKG/\n" +
+      "cat > $PKG/x.service <<E\n[Unit]\nAfter=a.target\n[Install]\n[[x]]\nE\n\"\"\"\nmake = '''\n[a]\nb'''\n");
+    assert(r != 0, "parses");
+    var want = "[ -f NEWS ] && cp NEWS $PKG/\ncat > $PKG/x.service <<E\n[Unit]\nAfter=a.target\n[Install]\n[[x]]\nE\n";
+    assert(streq(bld_install(recipe_build(r)), want), "install step, byte for byte");
+    assert(streq(bld_make(recipe_build(r)), "[a]\nb"), "make step, byte for byte");
+
+    test_group("recipe_parse_str: a header line inside a step opens no section");
+    r = _rt_parse("[build]\ninstall = \"\"\"\n[depends]\nruntime = [\"evil\"]\n\"\"\"\n[depends]\nruntime = [\"glibc\"]\n");
+    assert_eq(vec_len(dep_runtime(recipe_depends(r))), 1, "one runtime dependency");
+    assert(streq(vec_get(dep_runtime(recipe_depends(r)), 0), "glibc"), "from the real section");
+
+    test_group("recipe_parse_str: [section] and [[section]] both name a section");
+    r = _rt_parse("[[build]]\nmake = \"m\"\n[ depends ]  # spaces and a comment\nruntime = [\"glibc\"]\n");
+    assert(streq(bld_make(recipe_build(r)), "m"), "[[build]]");
+    assert_eq(vec_len(dep_runtime(recipe_depends(r))), 1, "[ depends ]");
+
+    test_group("recipe arrays: comments, quotes and escapes");
+    var v = _rt_runtime("[\n  \"glibc\",   # the \"C\" library\n  # \"off\",\n  'zlib',\n]");
+    assert_eq(vec_len(v), 2, "a commented-out element is not an element");
+    assert(streq(vec_get(v, 0), "glibc"), "double-quoted");
+    assert(streq(vec_get(v, 1), "zlib"), "single-quoted");
+    v = _rt_runtime("[\"a\\\"b\", \"c\\\\d, e\", 'f\\g]']");
+    assert_eq(vec_len(v), 3, "an escaped quote does not end an element");
+    assert(streq(vec_get(v, 0), "a\"b"), "escaped quote");
+    assert(streq(vec_get(v, 1), "c\\d, e"), "escaped backslash, and a comma inside");
+    assert(streq(vec_get(v, 2), "f\\g]"), "single quotes take no escapes, and a bracket inside");
+    assert_eq(vec_len(_rt_runtime("\"glibc\"")), 0, "a string is not an array");
+    assert_eq(vec_len(_rt_runtime("[\"a\", \"\"]")), 2, "an empty element is kept, for validate_recipe to refuse");
+    return 0;
+}
+
+# A recipe with nothing wrong but, perhaps, these five arrays.
+fn _ra_parse(groups, patches, runtime, build, hardening) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "[package]\nname = \"x\"\nversion = \"1.0\"\ndescription = \"d\"\nlicense = \"MIT\"\ngroups = ");
+    str_builder_add_cstr(sb, groups);
+    str_builder_add_cstr(sb, "\n[source]\nlocal = true\npatches = ");
+    str_builder_add_cstr(sb, patches);
+    str_builder_add_cstr(sb, "\n[depends]\nruntime = ");
+    str_builder_add_cstr(sb, runtime);
+    str_builder_add_cstr(sb, "\nbuild = ");
+    str_builder_add_cstr(sb, build);
+    str_builder_add_cstr(sb, "\n[security]\nhardening = ");
+    str_builder_add_cstr(sb, hardening);
+    str_builder_add_cstr(sb, "\n");
+    var c = str_cstr(str_builder_build(sb));
+    return recipe_parse_str(c, strlen(c));
+}
+
+# 1 if `r` parsed and validate_recipe refuses it for this one reason.
+fn _ra_refused(r, msg) {
+    if (r == 0) { return 0; }
+    var v = validate_recipe(r);
+    if (vec_len(val_errors(v)) != 1) { return 0; }
+    return _has_error(v, msg);
+}
+
+# How many groups a recipe has that gives them as `text`; -1 if it is refused.
+fn _ra_groups(text) {
+    var r = _ra_parse(text, "[]", "[]", "[]", "[]");
+    if (val_ok(validate_recipe(r)) == 1) { return vec_len(pkg_groups(recipe_package(r))); }
+    if (_ra_refused(r, "[package] groups is not a list of quoted names with commas between them") == 0) { return 0 - 2; }
+    if (vec_len(pkg_groups(recipe_package(r))) != 0) { return 0 - 3; }
+    return 0 - 1;
+}
+
+# The faults of a text that gives no recipe, or a vec of 99 if it gives one.
+fn _rf_none(head, rest) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, head);
+    str_builder_add_cstr(sb, rest);
+    var c = str_cstr(str_builder_build(sb));
+    var faults = vec_new();
+    if (recipe_parse_str_faults(c, strlen(c), faults) == 0) { return faults; }
+    while (vec_len(faults) < 99) { vec_push(faults, "it gives a recipe"); }
+    return faults;
+}
+
+fn test_recipe_faults() {
+    test_group("recipe lists: a missing comma is refused in every one of them");
+    var ok = "[\"a\", \"b\"]";
+    var no = "[\n  \"a\"\n  \"b\",\n]";
+    var hard = "[\"pie\", \"relro\"]";
+    var r = _ra_parse(ok, ok, ok, ok, hard);
+    assert_eq(val_ok(validate_recipe(r)), 1, "five sound lists");
+    assert_eq(vec_len(sec_hardening(recipe_security(r))), 2, "two hardening flags");
+    assert_eq(vec_len(recipe_faults(r)), 0, "no faults");
+    assert(_ra_refused(_ra_parse(no, ok, ok, ok, hard),
+        "[package] groups is not a list of quoted names with commas between them"), "groups");
+    assert(_ra_refused(_ra_parse(ok, no, ok, ok, hard),
+        "[source] patches is not a list of quoted names with commas between them"), "patches");
+    assert(_ra_refused(_ra_parse(ok, ok, no, ok, hard),
+        "[depends] runtime is not a list of quoted names with commas between them"), "runtime");
+    assert(_ra_refused(_ra_parse(ok, ok, ok, no, hard),
+        "[depends] build is not a list of quoted names with commas between them"), "build");
+    assert(_ra_refused(_ra_parse(ok, ok, ok, ok, "[\"pie\" \"relro\"]"),
+        "[security] hardening is not a list of quoted names with commas between them"), "hardening");
+
+    test_group("recipe lists: what is one");
+    assert_eq(_ra_groups("[]"), 0, "empty");
+    assert_eq(_ra_groups("[ \t\r\n ]"), 0, "only blanks");
+    assert_eq(_ra_groups("[ # none\n]"), 0, "only a comment");
+    assert_eq(_ra_groups("[\"a\"]"), 1, "one");
+    assert_eq(_ra_groups("[\"a\",]"), 1, "a comma after the last");
+    assert_eq(_ra_groups("['a','b']  # two"), 2, "single quotes");
+    assert_eq(_ra_groups("[\r\n\t\"a\", # \"x\"\r\n\t\"b\" # ]\r\n\t, 'c'\r\n]"), 3, "lines, tabs and comments");
+    assert_eq(_ra_groups("[\"\", \"\"]"), 2, "empty names");
+    assert_eq(_ra_groups("[\"a#b\", \"c]d\", \"e,f\", \"g'h\", 'i\"j']"), 5, "signs inside the quotes");
+    assert_eq(_ra_groups("[\"a\\\"\", \"b\\\\\", 'c\\', \"d\"]"), 4, "a backslash at the end of a name");
+
+    test_group("recipe lists: what is not one");
+    assert_eq(_ra_groups("['a' 'b']"), 0 - 1, "no comma, single quotes");
+    assert_eq(_ra_groups("[\"a\" # \"x\",\n\"b\"]"), 0 - 1, "the comma is in the comment");
+    assert_eq(_ra_groups("[\"a\",,\"b\"]"), 0 - 1, "two commas");
+    assert_eq(_ra_groups("[,\"a\"]"), 0 - 1, "a comma first");
+    assert_eq(_ra_groups("[,]"), 0 - 1, "only a comma");
+    assert_eq(_ra_groups("[a, b]"), 0 - 1, "no quotes");
+    assert_eq(_ra_groups("[\"a\", b]"), 0 - 1, "one without quotes");
+    assert_eq(_ra_groups("[\"a\"b]"), 0 - 1, "a letter after the quote");
+    assert_eq(_ra_groups("[1]"), 0 - 1, "a number");
+    assert_eq(_ra_groups("[[\"a\"], \"b\"]"), 0 - 1, "a list in the list");
+    assert_eq(_ra_groups("[\"\"\"a\"\"\"]"), 0 - 1, "triple quotes");
+    assert_eq(_ra_groups("[\n  \"a,\n  \"b\",\n]"), 0 - 1, "a quote is missing");
+    assert_eq(_ra_groups("\"a\""), 0 - 1, "a string");
+    assert_eq(_ra_groups("'[\"a\"]'"), 0 - 1, "a string that looks like a list");
+    assert_eq(_ra_groups("true"), 0 - 1, "a word");
+    r = _ra_parse(ok, ok, ok, ok, "[\"pie\"");
+    assert(_ra_refused(r, "[security] hardening is not a list of quoted names with commas between them"), "no closing bracket");
+
+    test_group("recipe text: a NUL is refused, where a cstring would end at it");
+    assert(_ra_refused(_ra_parse(ok, ok, "[\"glibc\\u0000evil\"]", ok, hard), "[depends] runtime holds a NUL character"), "in a dependency");
+    assert(_ra_refused(_ra_parse("[\"a\", \"\\U00000000b\"]", ok, ok, ok, hard), "[package] groups holds a NUL character"), "first in the second group, eight digits");
+    assert(_has_error(validate_recipe(_rt_parse("[build]\nmake = \"true\\u0000; false\"\n")), "[build] make holds a NUL character"), "in a build step");
+    assert_eq(_ra_groups("[\"a\\\\u0000\", 'b\\u0000']"), 2, "the six characters themselves are no NUL");
+    r = _rt_parse("[build]\nmake = '[\"\\u0000\"]'\n");
+    assert_eq(vec_len(recipe_faults(r)), 0, "nor are they in a string that looks like a list");
+    var raw = "[package]\nname = \"x@y\"\nversion = \"1.0\"\ndescription = \"d\"\nlicense = \"MIT\"\n[source]\nlocal = true\n";
+    var rn = strlen(raw);
+    var rb = alloc(rn);
+    memcpy(rb, raw, rn);
+    store8(rb + 19, 0);           # the @
+    r = recipe_parse_str(rb, rn);
+    assert(streq(pkg_name(recipe_package(r)), "x"), "the name ends at a NUL byte in the file");
+    assert(_ra_refused(r, "[package] name holds a NUL character"), "and the recipe is refused");
+
+    test_group("recipe faults: told also when the text gives no recipe");
+    var pk = "[package]\nname = \"x\"\nversion = \"1.0\"\ndescription = \"d\"\nlicense = \"MIT\"\n";
+    var f = _rf_none(pk, "groups = [\n  \"a\",\n  \"b\"\n[source]\nlocal = true\n");
+    assert_eq(vec_len(f), 1, "a list with no closing bracket takes [source] with it");
+    assert(streq(vec_get(f, 0), "[package] groups is not a list of quoted names with commas between them"), "and is named");
+    f = _rf_none(pk, "[source]\npatches = [\"a.patch\"\nlocal = true\n");
+    assert_eq(vec_len(f), 1, "the same before the last keys of [source]");
+    assert(streq(vec_get(f, 0), "[source] patches is not a list of quoted names with commas between them"), "and is named");
+    f = _rf_none(pk, "[source]\nlocal = true\n[security]\nhardening = [\"p\\u0000ie\"]\n");
+    assert_eq(vec_len(f), 1, "a hardening name that a NUL makes unknown");
+    assert(streq(vec_get(f, 0), "[security] hardening holds a NUL character"), "the NUL is named");
+    f = _rf_none("[source]\nlocal = true\npatches = [a]\n", "[depends]\nbuild = \"b\\u0000\"\n");
+    assert_eq(vec_len(f), 3, "every fault of a text with no [package]");
+    assert_eq(vec_len(_rf_none(pk, "")), 0, "a missing section is no fault");
+    assert_eq(vec_len(_rf_none(pk, "[source]\nlocal = true\n[security]\nhardening = [\"none\"]\n")), 0, "nor is an unknown hardening name");
+    assert_eq(vec_len(_rf_none("", "")), 0, "nor is an empty text");
+    return 0;
+}
+
+# --- a refused recipe in a directory ------------------------------------
+
+# Put `text` in place of the openssl recipe, next to a sound zlib. Every command
+# answers 1, and the loader names the file and the fault.
+fn _cli_refuses(dir, text, what, fault) {
+    var path = "/tmp/takumi-cli-test/openssl.cyml";
+    assert(file_write_all(path, text, strlen(text)) > 0, what);
+    assert_eq(cmd_validate(pkg_vec(path, 0, 0, 0, 0, 0)), 1, "validate -> 1");
+    assert_eq(cmd_list(dir), 1, "list -> 1");
+    assert_eq(cmd_order(dir), 1, "order -> 1");
+    assert_eq(cmd_build(dir, 0, 0, 0, 0), 1, "build -> 1");
+    var sys = tbs_new(dir, "", "");
+    assert_eq(tbs_load_all_recipes(sys), 1, "the sound recipe is loaded");
+    var zlib = tbs_get_recipe(sys, "zlib");
+    assert(zlib != 0 && streq(pkg_version(recipe_package(zlib)), "1.3.1"), "and it is the sound one");
+    assert_eq(vec_len(tbs_faults(sys)), 1, "one fault");
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "/tmp/takumi-cli-test/openssl.cyml: ");
+    str_builder_add_cstr(sb, fault);
+    assert(streq(vec_get(tbs_faults(sys), 0), str_cstr(str_builder_build(sb))), "with the path");
+    return 0;
+}
+
+# --- manifest text survives a package ----------------------------------
+
+fn test_manifest_text() {
+    test_group("ark_write/ark_read: every byte of a manifest string comes back");
+    # 1..255 in order, then backslashes before each letter that an escape uses.
+    var all = alloc(300);
+    memset(all, 0, 300);
+    var i = 1;
+    while (i < 256) { store8(all + i - 1, i); i = i + 1; }
+    var tail = "\\n\\t\\\\r\\\"\\u0041\\";
+    memcpy(all + 255, tail, strlen(tail));
+    var groups = vec_new();
+    vec_push(groups, all);
+    vec_push(groups, "C:\\new");
+    vec_push(groups, "");
+    vec_push(groups, "a\", \"b");
+    var m = man_alloc();
+    man_set_name(m, "x"); man_set_version(m, "1"); man_set_release(m, 1);
+    man_set_description(m, all); man_set_arch(m, "x86_64"); man_set_builder(m, "b");
+    man_set_source_url(m, "C:\\new\\table"); man_set_source_hash(m, ""); man_set_license(m, "MIT");
+    man_set_groups(m, groups); man_set_depends(m, vec_new());
+    assert_eq(ark_write(m, vec_new(), "/tmp", "/tmp/takumi-ark-text.ark", 0), 0, "write");
+    var p = ark_read("/tmp/takumi-ark-text.ark", 65536);
+    assert(p != 0, "read");
+    var q = apk_manifest(p);
+    assert_eq(strlen(man_description(q)), 255 + strlen(tail), "description: same length");
+    assert(streq(man_description(q), all), "description: same bytes");
+    assert(streq(man_source_url(q), "C:\\new\\table"), "a backslash before n and t stays one");
+    assert_eq(vec_len(man_groups(q)), 4, "four groups stay four");
+    i = 0;
+    while (i < 4) {
+        assert(streq(vec_get(man_groups(q), i), vec_get(groups, i)), "group: same bytes");
+        i = i + 1;
+    }
+    sys_unlink("/tmp/takumi-ark-text.ark");
+    return 0;
+}
+
+# --- packages that ark_write would not write ---------------------------
+
+# The start of an unsigned, uncompressed package, up to the file index.
+fn _raw_ark(ver, manifest) {
+    var sb = str_builder_new();
+    _put_u8(sb, 0x89); str_builder_add_cstr(sb, "ARK");
+    _put_u16(sb, ver); _put_u16(sb, 0);
+    _put_u8(sb, ARK_ALGO_DEFLATE); _put_u8(sb, 6); _put_u8(sb, ARK_ALGO_SHA256); _put_u8(sb, 0);
+    _put_u32(sb, 0);
+    _put_str(sb, manifest);
+    return sb;
+}
+
+# Add a data block of `held` bytes and the right root hash, and read the package.
+fn _raw_read(sb, held) {
+    _put_u64(sb, held); _put_u64(sb, held);
+    var i = 0;
+    while (i < held) { _put_u8(sb, 120); i = i + 1; }
+    var r = str_len(str_builder_build(sb));
+    i = 0;
+    while (i < 33) { _put_u8(sb, 0); i = i + 1; }
+    var s = str_builder_build(sb);
+    _fm_rehash(str_data(s), r);
+    file_write_all("/tmp/takumi-ark-raw.ark", str_data(s), str_len(s));
+    var p = ark_read("/tmp/takumi-ark-raw.ark", 65536);
+    sys_unlink("/tmp/takumi-ark-raw.ark");
+    return p;
+}
+
+# A package of two files that record no hash, claiming `a` and `b` bytes over a
+# data block that holds `held`. Returns 1 if ark_read accepts it.
+fn _ix_read(ver, a, b, held) {
+    var sb = _raw_ark(ver, "[[manifest]]\nname = \"x\"\n");
+    _put_u32(sb, 2);
+    var i = 0;
+    while (i < 2) {
+        _put_u8(sb, ARK_FT_REGULAR); _put_u8(sb, 0);
+        if (ver == ARK_FORMAT_VERSION) { _put_u16(sb, 0x1A4); }
+        if (i == 0) { _put_str(sb, "/a"); _put_u64(sb, a); } else { _put_str(sb, "/b"); _put_u64(sb, b); }
+        _put_u64(sb, 0);
+        i = i + 1;
+    }
+    var p = _raw_read(sb, held);
+    if (p == 0) { return 0; }
+    if (afe_size(vec_get(apk_files(p), 0)) != a) { return 0 - 1; }
+    return 1;
+}
+
+# 1 if ark_read accepts a package without files that has this manifest.
+fn _mt_read(manifest) {
+    var sb = _raw_ark(ARK_FORMAT_VERSION, manifest);
+    _put_u32(sb, 0);
+    if (_raw_read(sb, 0) == 0) { return 0; }
+    return 1;
+}
+
+fn test_ark_manifest_faults() {
+    test_group("ark_read: a manifest it cannot give back as written is refused");
+    assert_eq(_mt_read("[[manifest]]\nname = \"x\"\ngroups = [\"a\", \"b\"]\ndepends = []\n"), 1, "sound: read");
+    assert_eq(_mt_read("[[manifest]]\nname = \"x\"\n"), 1, "without the two lists: read");
+    assert_eq(_mt_read("[[manifest]]\nname = \"x\"\ngroups = [\"a\" \"b\"]\ndepends = []\n"), 0, "groups without a comma");
+    assert_eq(_mt_read("[[manifest]]\nname = \"x\"\ngroups = []\ndepends = [\"a\" \"b\"]\n"), 0, "depends without a comma");
+    assert_eq(_mt_read("[[manifest]]\nname = \"x\\u0000y\"\n"), 0, "a NUL in the name");
+    assert_eq(_mt_read("[[manifest]]\nname = \"x\"\ndepends = [\"a\\u0000b\"]\n"), 0, "a NUL in a dependency");
+    return 0;
+}
+
+fn test_ark_index_sizes() {
+    test_group("ark_read: a file larger than the data that is left is refused");
+    var ver = ARK_FORMAT_V1;
+    while (ver <= ARK_FORMAT_VERSION) {
+        assert_eq(_ix_read(ver, 3, 4, 7), 1, "3 + 4 of 7: read");
+        assert_eq(_ix_read(ver, 7, 0, 7), 1, "7 + 0 of 7: read");
+        assert_eq(_ix_read(ver, 0, 0, 0), 1, "two empty files, no data: read");
+        assert_eq(_ix_read(ver, 3, 5, 7), 0, "3 + 5 of 7: refused");
+        assert_eq(_ix_read(ver, 8, 0, 7), 0, "8 + 0 of 7: refused");
+        assert_eq(_ix_read(ver, 0, 1, 0), 0, "a byte of no data: refused");
+        assert_eq(_ix_read(ver, 0 - 1, 8, 7), 0, "a negative size: refused");
+        assert_eq(_ix_read(ver, 3, 0x7FFFFFFFFFFFFFFF, 7), 0, "a size whose sum overflows: refused");
+        ver = ver + 1;
+    }
+    return 0;
+}
+
 fn main() {
     alloc_init();
 
@@ -2438,7 +2771,16 @@ fn main() {
 
     test_group("create_ark_manifest: build_date + builder stamp");
     assert_eq(man_build_date(cam_m), 1713859200, "build_date passed through");
-    assert(streq(man_builder(cam_m), "takumi/1.0.0"), "builder stamp is takumi/1.0.0");
+    # Against the VERSION file, so that neither can move without the other.
+    var ver = alloc(64);
+    var vern = file_read_all("VERSION", ver, 63);
+    assert(vern > 5, "VERSION read");
+    store8(ver + vern - 1, 0);                       # its newline
+    assert(streq(takumi_version(), ver), "takumi version is VERSION");
+    var stamp = str_builder_new();
+    str_builder_add_cstr(stamp, "takumi/");
+    str_builder_add_cstr(stamp, ver);
+    assert(streq(man_builder(cam_m), str_cstr(str_builder_build(stamp))), "builder stamp is takumi/<VERSION>");
 
     test_group("resolve_build_epoch: SOURCE_DATE_EPOCH parsing");
     # strict decimal parse: value, or -1 on empty/null/non-digit.
@@ -3496,6 +3838,31 @@ fn main() {
     assert_eq(cli_dispatch(pkg_vec("order", cli_dir, 0, 0, 0, 0)), 0, "dispatch order -> 0");
     assert_eq(cli_dispatch(pkg_vec("build", cli_dir, 0, 0, 0, 0)), 2, "dispatch build -> 2");
 
+    # A recipe with a mistake in a list stops the build and the order. It must not
+    # drop out of them, and it must not lose its dependencies there.
+    str_builder_add_cstr(osb, "[security]\nhardening = [\"pie\" \"relro\"]\n");
+    _cli_refuses(cli_dir, str_cstr(str_builder_build(osb)), "with a comma missing",
+      "[security] hardening is not a list of quoted names with commas between them");
+    # The list has no end: the text gives no recipe at all.
+    _cli_refuses(cli_dir, "[package]\nname = \"openssl\"\nversion = \"3.5.2\"\ndescription = \"tls\"\nlicense = \"Apache-2.0\"\n" +
+      "groups = [\"tls\"\n[source]\nlocal = true\n", "with a bracket missing",
+      "[package] groups is not a list of quoted names with commas between them");
+    # A name that a NUL ends early is the name of another recipe.
+    _cli_refuses(cli_dir, "[package]\nname = \"zlib\\u0000-ng\"\nversion = \"2.2\"\ndescription = \"d\"\nlicense = \"Zlib\"\n" +
+      "[source]\nlocal = true\n", "with a NUL in its name", "[package] name holds a NUL character");
+    # Two recipes refused, one of them for two lists: each fault is named.
+    assert(file_write_all("/tmp/takumi-cli-test/zlib.cyml", "[depends]\nruntime = [a]\nbuild = [b]\n", 36) > 0, "cli: write a second one");
+    var two = tbs_new(cli_dir, "", "");
+    assert_eq(tbs_load_all_recipes(two), 0, "neither is loaded");
+    assert_eq(vec_len(tbs_faults(two)), 3, "every fault is named");
+    # A text that gives no recipe for another reason is left out, and is no fault.
+    assert(file_write_all("/tmp/takumi-cli-test/openssl.cyml", "[package]\nname = \"openssl\"\n", 27) > 0, "cli: write one with fields missing");
+    assert(file_write_all("/tmp/takumi-cli-test/zlib.cyml", zc, strlen(zc)) > 0, "cli: and the sound one again");
+    var left = tbs_new(cli_dir, "", "");
+    assert_eq(tbs_load_all_recipes(left), 1, "one recipe is loaded");
+    assert_eq(vec_len(tbs_faults(left)), 0, "no fault");
+    assert_eq(cmd_order(cli_dir), 0, "order over the rest -> 0");
+
     # build --execute over a LOCAL-only dir (no network): the meta-package
     # builds (empty steps -> COMPLETE) and packages to .ark, exit 0.
     var loc_dir = "/tmp/takumi-cli-local";
@@ -3558,9 +3925,15 @@ fn main() {
     sys_rmdir(cli_dir);
 
     test_file_modes();
+    test_recipe_text();
+    test_recipe_faults();
+    test_manifest_text();
+    test_ark_index_sizes();
+    test_ark_manifest_faults();
 
     return assert_summary();
 }
 
 var exit_code = main();
-syscall(60, exit_code);
+if (exit_code > 255) { exit_code = 255; }        # 256 failures would read as 0
+syscall(SYS_EXIT, exit_code);

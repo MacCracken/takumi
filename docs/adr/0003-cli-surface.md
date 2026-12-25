@@ -45,9 +45,10 @@ runtime strings — `println`'s overload dispatch routes an i64-typed argument
 (which `str_cstr`/`vec_get` return) to the integer printer, which would print a
 pointer instead of the string. Static string literals still use `println`.
 
-**Version string:** a single `takumi_version()` in `src/cli.cyr` is the CLI's
-version source; it joins `VERSION`, `cyrius.cyml`, and the `src/package.cyr`
-builder stamp as a sync point (all four must match).
+**Version string:** a single `takumi_version()` is the CLI's version source, and
+it must match `VERSION`, which `cyrius.cyml` reads. Since 1.1.7 it is in
+`src/package.cyr`, the builder stamp is made from it, and a test compares it with
+`VERSION`. Before that the stamp was a copy of its own, and stayed at 1.0.0.
 
 ## Consequences
 
@@ -78,3 +79,21 @@ dependents** (checked via runtime deps in topo order, so the report shows root
 causes not a cascade), and prints a `built / failed / skipped` summary. Exit is
 still `1` if anything failed. The `streq` dispatch absorbed the flag without a
 parser change. See the [base-system runbook](../guides/base-system-build.md).
+
+## Amendment (1.1.7) — a refused recipe in a directory
+
+A recipe can hold text that takumi cannot take as it was written: a list with a
+comma or a bracket missing, or a string with a NUL. The parser reports it as a
+fault, also when no recipe comes out. `list`, `order` and `build` do not load such
+a file. Each of them prints one line, with the path, for each list with a mistake
+and for the first key with a NUL in each section, and exits `1`. Another key with a
+NUL in the same section is named once the first is repaired. Beyond that:
+
+- `list` prints the other recipes first.
+- `order` prints no order. One without the refused recipe, or without its
+  dependencies, could be wrong.
+- `build` prints no plan and builds nothing, also with `--keep-going`.
+
+A `.cyml` file that gives no recipe for another reason, such as a required field
+that is missing or an unknown hardening name, is still left out of all three
+without a word. `validate` says "parse failed" for it.

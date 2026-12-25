@@ -20,7 +20,7 @@ Takumi is a multi-file Cyrius binary under `src/*.cyr` (entry `src/main.cyr` →
 
 | Type | Purpose |
 |------|---------|
-| `BuildRecipe` | Complete recipe parsed from a `.cyml` file (header only; body is prose documentation) |
+| `BuildRecipe` | Complete recipe parsed from a `.cyml` file (header only; body is prose documentation), and what in it could not be read as it is written, for the validator to refuse |
 | `PackageMetadata` | Package identity: name, version, description, license, groups, release, arch |
 | `SourceSpec` | Source tarball URL, SHA-256 hash, patch list |
 | `DependencySpec` | Runtime and build-time dependency lists |
@@ -62,6 +62,8 @@ See [ADR 0003](../adr/0003-cli-surface.md).
 ```
 0. CLI:      argv -> cli_dispatch -> command (validate/list/order/build/...)
 1. Load:     .cyml files -> CymlDoc (cyml_parse) -> TOML header (toml_parse) -> BuildRecipe structs
+             (a file with a list or a string that cannot be taken as written is
+             not loaded, and is named: tbs_faults in src/engine.cyr)
 2. Validate: BuildRecipe -> Result<warnings> (reject malformed early)
 3. Resolve:  [package names] -> topological build order (Kahn's algorithm)
 4. Source:   fetch_source (HTTPS via sandhi, src/fetch.cyr) -> verify_source_hash
@@ -179,6 +181,6 @@ Pure Cyrius; no third-party dependencies — only vendored stdlib modules:
 |--------|---------|
 | `bayan` | Recipe parsing — `cyml_parse` splits header/body, `toml_parse` parses the header |
 | `sandhi` | HTTPS source download (HTTP/1.1+2, native TLS, streaming to disk) |
-| `sankoch` (`[deps]`, `tar` profile) | Decompression (gzip / xz / bzip2 / zstd / LZ4) + DEFLATE for the `.ark` data section |
+| `sankoch` | Decompression (gzip / xz / bzip2 / zstd / LZ4) + DEFLATE for the `.ark` data section |
 | `sigil` | SHA-256 (`sha256_digest`), ed25519 signing/verify, hex |
 | `chrono` (stdlib) | Build timestamps (`clock_epoch_secs`) |

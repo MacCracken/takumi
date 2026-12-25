@@ -1,16 +1,546 @@
-# takumi fuzz harness
+# takumi — fuzz harness for the parsers that read bytes takumi did not write:
+#
+#   1. `.ark` packages     ark_read
+#   2. source archives     unpack_source (ustar, v7, PAX, GNU; plain, gzip, xz, bzip2, zstd)
+#   3. recipes             recipe_parse_str, then validate_recipe
+#   4. source URLs         _src_file_name
+#
+# Each round damages a valid input, and mostly mends what would stop the damage
+# at the door (a package's root hash, a tar header's checksum), so that it
+# reaches the code behind. The run fails if takumi crashes, gives an answer it
+# does not document, or writes outside the source dir.
+#
+# The rounds come from a fixed seed, so every run is the same run. They are not
+# guided by coverage. FUZZ_SEED (a decimal number) gives other rounds.
+#
+#   cyrius fuzz --poison=ab tests/takumi.fcyr
+#
+# --poison=ab also catches a write past an allocation, and a read past one that
+# changes an answer: it runs the harness with two fill bytes and compares the
+# output. So nothing printed here may depend on time or on an address.
 
-fn fuzz_main(data, len) {
-    if (len == 0) { return 0; }
+include "src/types.cyr"
+include "src/validate.cyr"
+include "src/topo.cyr"
+include "src/flags.cyr"
+include "src/recipe.cyr"
+include "src/parse.cyr"
+include "src/ark.cyr"
+include "src/package.cyr"
+include "src/scratch.cyr"
+include "src/ark_format.cyr"
+include "src/source.cyr"
+
+enum FuzzRounds {
+    FUZZ_ARK = 6000;
+    FUZZ_TAR = 3000;
+    FUZZ_PACKED = 800;
+    FUZZ_RECIPE = 6000;
+    FUZZ_URL = 20000;
+    FUZZ_MAX_LEN = 65536;    # no input is longer
+}
+
+var _seed = 20261224;
+var _bad = 0;
+
+# --- random numbers and damage ----------------------------------------
+
+fn _rnd(n) {
+    _seed = _seed * 6364136223846793005 + 1442695040888963407;
+    return (_seed >> 33) % n;
+}
+
+fn _say(text, v) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, text);
+    str_builder_add_int(sb, v);
+    str_builder_add_cstr(sb, "\n");
+    var s = str_builder_build(sb);
+    file_write(1, str_data(s), str_len(s));
     return 0;
 }
 
+fn _fail(what, round) {
+    _bad = _bad + 1;
+    _say(what, round);
+    return 0;
+}
+
+# A byte that one of the formats treats specially.
+fn _odd_byte() {
+    var odd = "\"'[]{}#=,\\/.-0179 \n\r\tLKxg";
+    var n = strlen(odd);
+    var k = _rnd(n + 4);
+    if (k < n) { return load8(odd + k); }
+    if (k == n) { return 0; }
+    if (k == n + 1) { return 0xFF; }
+    if (k == n + 2) { return 0x80; }
+    return 0x7F;
+}
+
+# A number at an edge: of a field, of a sign, or of an input of `n` bytes.
+fn _odd_number(n) {
+    var k = _rnd(10);
+    if (k == 0) { return 0; }
+    if (k == 1) { return 0 - 1; }
+    if (k == 2) { return 0 - 1 - _rnd(4096); }
+    if (k == 3) { return 0x7FFFFFFF; }
+    if (k == 4) { return 0x80000000; }
+    if (k == 5) { return 0x7FFFFFFFFFFFFFFF; }
+    if (k == 6) { return n; }
+    if (k == 7) { return n + 1; }
+    if (k == 8) { return _rnd(n + 1); }
+    return 1 << _rnd(63);
+}
+
+# Damage buf[0, n) in one to four places. Its length stays.
+fn _damage(buf, n) {
+    var times = 1 + _rnd(4);
+    while (times > 0) {
+        var at = _rnd(n);
+        var k = _rnd(6);
+        if (k == 0) { store8(buf + at, load8(buf + at) ^ (1 << _rnd(8))); }
+        elif (k == 1) { store8(buf + at, _rnd(256)); }
+        elif (k == 2) { store8(buf + at, _odd_byte()); }
+        elif (k == 3) { if (at + 4 <= n) { store32(buf + at, _odd_number(n)); } }
+        elif (k == 4) { if (at + 8 <= n) { store64(buf + at, _odd_number(n)); } }
+        else {
+            # Copy one stretch over another.
+            var from = _rnd(n);
+            var len = 1 + _rnd(64);
+            if (from + len > n) { len = n - from; }
+            if (at + len > n) { len = n - at; }
+            var i = 0;
+            while (i < len) { store8(buf + at + i, load8(buf + from + i)); i = i + 1; }
+        }
+        times = times - 1;
+    }
+    return 0;
+}
+
+# A damaged copy of src[0, n), its length through `out_n`. One in eight is cut
+# short, one in eight has a stretch taken out, and one in eight has a stretch
+# twice. The allocation is exactly that long, so that a read past it shows.
+fn _damaged(src, n, out_n) {
+    var head = n;                    # the copy is src[0, head) then src[tail, n)
+    var tail = n;
+    var k = _rnd(8);
+    if (k == 0) { head = 1 + _rnd(n); }
+    elif (k == 1) { head = 1 + _rnd(n - 1); tail = head + _rnd(n - head); }
+    elif (k == 2) { head = 1 + _rnd(n - 1); tail = _rnd(head); }
+    var m = head + (n - tail);
+    var buf = alloc(m);
+    memcpy(buf, src, head);
+    memcpy(buf + head, src + tail, n - tail);
+    _damage(buf, m);
+    store64(out_n, m);
+    return buf;
+}
+
+# --- files ------------------------------------------------------------
+
+fn _root() { return "/tmp/takumi-fuzz"; }
+fn _out() { return "/tmp/takumi-fuzz/a/b/out"; }
+
+# Remove a file, a link or a whole directory. Not with /bin/rm: a program started
+# in every round would be most of the run.
+fn _clear(path) {
+    if (sys_unlink(path) == 0) { return 0; }
+    if (is_dir(str_from(path)) == 0) { return 0; }
+    var names = dir_list(str_from(path));
+    var i = 0;
+    while (i < vec_len(names)) {
+        _clear(_join2(path, str_cstr(vec_get(names, i))));
+        i = i + 1;
+    }
+    return sys_rmdir(path);
+}
+
+fn _put_file(path, data, n) {
+    if (file_write_all(path, data, n) != n) { _fail("cannot write a file, wanted bytes: ", n); }
+    return 0;
+}
+
+fn _entries_in(path) { return vec_len(dir_list(str_from(path))); }
+
+# Nothing may appear beside the source dir or above it, and the canary stays.
+fn _outside_untouched() {
+    if (_entries_in("/tmp/takumi-fuzz") != 3) { return 0; }      # a, canary, download
+    if (_entries_in("/tmp/takumi-fuzz/a") != 1) { return 0; }
+    if (_entries_in("/tmp/takumi-fuzz/a/b") > 1) { return 0; }
+    var buf = alloc(8);
+    if (file_read_all("/tmp/takumi-fuzz/canary", buf, 8) != 4) { return 0; }
+    return memeq(buf, "keep", 4);
+}
+
+# --- 1. packages ------------------------------------------------------
+
+# An unsigned package of two files, an empty one and a symlink, as bytes.
+fn _ark_base(out_n) {
+    sys_mkdir("/tmp/takumi-fuzz/pkg", 0x1FF);
+    sys_mkdir("/tmp/takumi-fuzz/pkg/etc", 0x1FF);
+    var body = alloc(3000);
+    var i = 0;
+    while (i < 3000) { store8(body + i, 65 + ((i * i) % 23)); i = i + 1; }
+    _put_file("/tmp/takumi-fuzz/pkg/tool", body, 3000);
+    _put_file("/tmp/takumi-fuzz/pkg/etc/tool.conf", "a = 1\n", 6);
+    _put_file("/tmp/takumi-fuzz/pkg/empty", "", 0);
+    sys_symlink("tool", "/tmp/takumi-fuzz/pkg/alias");
+    var entries = create_file_list("/tmp/takumi-fuzz/pkg");
+    var groups = vec_new();
+    vec_push(groups, "base"); vec_push(groups, "de\"v");
+    var deps = vec_new();
+    vec_push(deps, "glibc");
+    var m = man_alloc();
+    man_set_name(m, "tool"); man_set_version(m, "1.0"); man_set_release(m, 1);
+    man_set_description(m, "a \"tool\" in C:\\new"); man_set_arch(m, "x86_64");
+    man_set_size_installed(m, sum_installed_size(entries));
+    man_set_build_date(m, 1700000000); man_set_builder(m, "takumi-fuzz");
+    man_set_source_url(m, "https://example.com/tool"); man_set_source_hash(m, "");
+    man_set_license(m, "MIT"); man_set_groups(m, groups); man_set_depends(m, deps);
+    if (ark_write(m, entries, "/tmp/takumi-fuzz/pkg", "/tmp/takumi-fuzz/x.ark", 0) != 0) {
+        _fail("cannot write the base package ", 0);
+    }
+    _clear("/tmp/takumi-fuzz/pkg");
+    var buf = alloc(FUZZ_MAX_LEN);
+    store64(out_n, file_read_all("/tmp/takumi-fuzz/x.ark", buf, FUZZ_MAX_LEN));
+    return buf;
+}
+
+# Redo the root hash of an unsigned package of `n` bytes.
+fn _ark_rehash(buf, n) {
+    var r = n - 33;
+    sha256_global_init();
+    var ctx = sha256_init();
+    sha256_update(ctx, buf, r);
+    sha256_finalize(ctx, buf + r);
+    fl_free(ctx);
+    store8(buf + r + 32, 0);
+    return 0;
+}
+
+# Take the signature off a package of `n` bytes, so that the reader does not stop
+# at it. Returns the new length.
+fn _ark_unsign(buf, n) {
+    store8(buf + 6, load8(buf + 6) & 0xFE);
+    _ark_rehash(buf, n - 96);
+    return n - 96;
+}
+
+# What must hold for a package the reader accepts.
+fn _ark_sane(p) {
+    var files = apk_files(p);
+    var total = 0;
+    var i = 0;
+    while (i < vec_len(files)) {
+        var e = vec_get(files, i);
+        if (_afe_has_payload(e) == 1) {
+            if (afe_size(e) < 0) { return 0; }
+            total = total + afe_size(e);
+            if (total < 0 || total > ARK_MAX_DATA) { return 0; }
+        }
+        i = i + 1;
+    }
+    return 1;
+}
+
+fn _fuzz_ark(base, n, rounds) {
+    var read = 0;
+    var i = 0;
+    while (i < rounds) {
+        var m = 0;
+        var buf = _damaged(base, n, &m);
+        if (m > 49 && _rnd(8) != 0) { _ark_rehash(buf, m); }
+        file_write_all("/tmp/takumi-fuzz/x.ark", buf, m);
+        var p = ark_read("/tmp/takumi-fuzz/x.ark", m);
+        if (p != 0) {
+            read = read + 1;
+            if (_ark_sane(p) == 0) { _fail("ark_read: accepted sizes that cannot be, round ", i); }
+        }
+        i = i + 1;
+    }
+    return read;
+}
+
+fn _fuzz_packages() {
+    var n = 0;
+    var base = _ark_base(&n);
+    if (ark_read("/tmp/takumi-fuzz/x.ark", n) == 0) { _fail("the base package does not read ", 0); }
+    _say("ark v2, still read: ", _fuzz_ark(base, n, FUZZ_ARK));
+
+    var v1 = alloc(FUZZ_MAX_LEN);
+    var vn = file_read_all("tests/fixtures/v1-signed.ark", v1, FUZZ_MAX_LEN);
+    if (vn < 200) { _fail("cannot read tests/fixtures/v1-signed.ark ", vn); return 0; }
+    _say("ark v1, signed, still read: ", _fuzz_ark(v1, vn, FUZZ_ARK / 20));
+    vn = _ark_unsign(v1, vn);
+    _put_file("/tmp/takumi-fuzz/x.ark", v1, vn);
+    if (ark_read("/tmp/takumi-fuzz/x.ark", vn) == 0) { _fail("the unsigned v1 package does not read ", 0); }
+    _say("ark v1, still read: ", _fuzz_ark(v1, vn, FUZZ_ARK / 2));
+    sys_unlink("/tmp/takumi-fuzz/x.ark");
+    return 0;
+}
+
+# --- 2. archives ------------------------------------------------------
+
+var _tar = 0;           # the base archive, its length, and where its headers are
+var _tar_len = 0;
+var _tar_heads = 0;
+
+fn _octal(at, width, value) {
+    var i = width - 2;
+    while (i >= 0) {
+        store8(at + i, 48 + (value & 7));
+        value = value >> 3;
+        i = i - 1;
+    }
+    return 0;
+}
+
+fn _checksum(block) {
+    memset(block + 148, 32, 8);
+    var sum = 0;
+    var i = 0;
+    while (i < 512) { sum = sum + load8(block + i); i = i + 1; }
+    _octal(block + 148, 7, sum);
+    store8(block + 154, 0);
+    return 0;
+}
+
+fn _entry(type, name, link, data, size, ustar) {
+    vec_push(_tar_heads, _tar_len);
+    var b = _tar + _tar_len;
+    memcpy(b, name, strlen(name));
+    _octal(b + 100, 8, 0x1ED);
+    _octal(b + 124, 12, size);
+    _octal(b + 136, 12, 1700000000);
+    store8(b + 156, type);
+    memcpy(b + 157, link, strlen(link));
+    if (ustar == 1) { memcpy(b + 257, "ustar", 5); memcpy(b + 263, "00", 2); }
+    _checksum(b);
+    if (size > 0) { memcpy(b + 512, data, size); }
+    _tar_len = _tar_len + 512 + ((size + 511) / 512) * 512;
+    return 0;
+}
+
+# The archive every round starts from holds each entry type the reader knows.
+fn _tar_base(ustar) {
+    _tar = alloc(FUZZ_MAX_LEN);
+    memset(_tar, 0, FUZZ_MAX_LEN);
+    _tar_len = 0;
+    _tar_heads = vec_new();
+    var body = alloc(700);
+    memset(body, 120, 700);
+    _entry(53, "p-1.0/", "", 0, 0, ustar);
+    _entry(48, "p-1.0/configure", "", body, 700, ustar);
+    _entry(50, "p-1.0/link", "configure", 0, 0, ustar);
+    _entry(103, "global", "", "20 comment=a global\n", 20, ustar);
+    _entry(120, "PaxHeader", "", "33 path=p-1.0/from-pax/deeper/f\n\n", 32, ustar);
+    _entry(48, "short", "", body, 10, ustar);
+    _entry(120, "PaxHeader", "", "26 linkpath=from-pax/deep\n", 26, ustar);
+    _entry(50, "p-1.0/link2", "x", 0, 0, ustar);
+    var name = "p-1.0/from-gnu/a-long-name-that-has-a-block-of-its-own";
+    _entry(76, "././@LongLink", "", name, strlen(name) + 1, ustar);
+    _entry(48, "short", "", body, 513, ustar);
+    _entry(75, "././@LongLink", "", "from-gnu", 9, ustar);
+    _entry(50, "p-1.0/link3", "x", 0, 0, ustar);
+    _tar_len = _tar_len + 1024;
+    return 0;
+}
+
+# Unpack `m` bytes as a download from `url` and check what came of it. Returns 1
+# if takumi accepted them.
+fn _unpack(buf, m, url, round) {
+    file_write_all("/tmp/takumi-fuzz/download", buf, m);
+    var rc = unpack_source("/tmp/takumi-fuzz/download", _out(), url);
+    if (rc > 0 || rc < 0 - SRC_ERR_NO_MEMORY) { _fail("unpack_source: undocumented answer, round ", round); }
+    if (_outside_untouched() == 0) { _fail("unpack_source: wrote outside the source dir, round ", round); }
+    if (_entries_in("/tmp/takumi-fuzz/a/b") != 0) { _clear(_out()); }
+    if (rc == 0) { return 1; }
+    return 0;
+}
+
+fn _fuzz_tar(ustar, rounds) {
+    _tar_base(ustar);
+    if (_unpack(_tar, _tar_len, "https://example.com/p-1.0.tar", 0) != 1) {
+        _fail("the base archive does not unpack ", ustar);
+    }
+    var ok = 0;
+    var i = 0;
+    while (i < rounds) {
+        var m = _tar_len;
+        if (_rnd(8) == 0) { m = 1 + _rnd(_tar_len); }
+        var buf = alloc(m);
+        memcpy(buf, _tar, m);
+        # Aim at a header, or at the block after one: most of the rest is file
+        # contents, which no parser reads.
+        var h = vec_get(_tar_heads, _rnd(vec_len(_tar_heads))) + _rnd(2) * 512;
+        if (h + 512 <= m) { _damage(buf + h, 512); } else { _damage(buf, m); }
+        if (_rnd(8) != 0) {
+            var k = 0;
+            while (k < vec_len(_tar_heads)) {
+                if (vec_get(_tar_heads, k) + 512 <= m) { _checksum(buf + vec_get(_tar_heads, k)); }
+                k = k + 1;
+            }
+        }
+        var url = "https://example.com/p-1.0.tar";
+        if (_rnd(4) == 0) { url = "https://example.com/tool"; }
+        ok = ok + _unpack(buf, m, url, i);
+        i = i + 1;
+    }
+    return ok;
+}
+
+fn _fuzz_packed(kind, rounds) {
+    _tar_base(1);
+    var c = alloc(FUZZ_MAX_LEN);
+    var n = 0;
+    if (kind == 0) { n = gzip_compress(_tar, _tar_len, c, FUZZ_MAX_LEN); }
+    elif (kind == 1) { n = xz_compress(_tar, _tar_len, c, FUZZ_MAX_LEN); }
+    elif (kind == 2) { n = bzip2_compress(_tar, _tar_len, c, FUZZ_MAX_LEN); }
+    else { n = zstd_compress(_tar, _tar_len, c, FUZZ_MAX_LEN); }
+    if (n <= 0) { _fail("cannot compress the base archive ", kind); return 0; }
+    if (_unpack(c, n, "https://example.com/p-1.0.tar.gz", 0) != 1) {
+        _fail("the compressed base archive does not unpack ", kind);
+    }
+    var ok = 0;
+    var i = 0;
+    while (i < rounds) {
+        var m = 0;
+        var buf = _damaged(c, n, &m);
+        ok = ok + _unpack(buf, m, "https://example.com/p-1.0.tar.gz", i);
+        i = i + 1;
+    }
+    return ok;
+}
+
+fn _fuzz_archives() {
+    _put_file("/tmp/takumi-fuzz/canary", "keep", 4);
+    _say("tar, still unpacked: ", _fuzz_tar(1, FUZZ_TAR));
+    _say("tar without the ustar magic, still unpacked: ", _fuzz_tar(0, FUZZ_TAR / 4));
+    _say("gzip, still unpacked: ", _fuzz_packed(0, FUZZ_PACKED));
+    _say("xz, still unpacked: ", _fuzz_packed(1, FUZZ_PACKED / 4));
+    _say("bzip2, still unpacked: ", _fuzz_packed(2, FUZZ_PACKED / 4));
+    _say("zstd, still unpacked: ", _fuzz_packed(3, FUZZ_PACKED / 4));
+    return 0;
+}
+
+# --- 3. recipes -------------------------------------------------------
+
+fn _recipe_base() {
+    return "[package]\nname = \"tool\"\nversion = \"1.0.2\"\ndescription = \"a \\\"tool\\\"\"\n" +
+        "license = 'MIT'\nrelease = 3\ngroups = [\"base\", 'dev']  # two\narch = \"x86_64\"\n\n" +
+        "[source]\nurl = \"https://example.com/tool-1.0.2.tar.gz\"\n" +
+        "sha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\n" +
+        "patches = [\n  \"one.patch\",\n  # \"off.patch\",\n  \"two.patch\",\n]\n\n" +
+        "[depends]\nruntime = [\"glibc\"]\nbuild = []\n\n" +
+        "[build]\nconfigure = \"./configure --prefix=/usr\"\nmake = '''\nmake all\n'''\n" +
+        "install = \"\"\"\n[ -f README ] && cp README $PKG/\ncat > $PKG/x.service <<E\n[Unit]\nE\n\"\"\"\n\n" +
+        "[security]\nhardening = [\"pie\", \"fullrelro\"]\ncflags = \"-O2\"\n\n---\n\n# Notes\n\n[Unit] in the text.\n";
+}
+
+# The length of a string that may be absent. A string without its end runs on.
+fn _len0(s) {
+    if (s == 0) { return 0; }
+    return strlen(s);
+}
+
+fn _fuzz_recipes() {
+    var base = _recipe_base();
+    var n = strlen(base);
+    var r = recipe_parse_str(base, n);
+    if (r == 0) { _fail("the base recipe does not parse ", 0); return 0; }
+    if (val_ok(validate_recipe(r)) == 0) { _fail("the base recipe is not valid ", 0); }
+    var parsed = 0;
+    var valid = 0;
+    var bytes = 0;
+    var i = 0;
+    while (i < FUZZ_RECIPE) {
+        var m = 0;
+        var buf = _damaged(base, n, &m);
+        r = recipe_parse_str(buf, m);
+        if (r != 0) {
+            parsed = parsed + 1;
+            var p = recipe_package(r);
+            var s = recipe_source(r);
+            var b = recipe_build(r);
+            var c = recipe_security(r);
+            bytes = bytes + _len0(pkg_name(p)) + _len0(pkg_version(p)) + _len0(src_url(s));
+            bytes = bytes + _len0(bld_make(b)) + _len0(bld_install(b)) + vec_len(src_patches(s));
+            bytes = bytes + str_len(generate_cflags(sec_hardening(c), sec_cflags(c)));
+            if (val_ok(validate_recipe(r)) == 1) { valid = valid + 1; }
+        }
+        i = i + 1;
+    }
+    _say("recipes, parsed: ", parsed);
+    _say("recipes, valid: ", valid);
+    _say("recipes, bytes in their strings: ", bytes);
+    return 0;
+}
+
+# --- 4. source URLs ---------------------------------------------------
+
+# The rule for a plain file's name (ADR 0015), written a second time.
+fn _name_is_safe(s) {
+    var n = strlen(s);
+    if (n < 1 || n > 255) { return 0; }
+    var c = load8(s);
+    if (c == 46 || c == 45 || c == 43 || c == 126) { return 0; }        # . - + ~
+    var i = 0;
+    while (i < n) {
+        c = load8(s + i);
+        if (c < 43 || c > 126) { return 0; }
+        if (c == 44 || c == 47 || c == 92 || c == 96) { return 0; }     # , / \ `
+        if (c >= 58 && c <= 64) { return 0; }                           # : ; < = > ? @
+        if (c == 91 || c == 93 || c == 94) { return 0; }                # [ ] ^
+        if (c >= 123 && c <= 125) { return 0; }                         # { | }
+        i = i + 1;
+    }
+    return 1;
+}
+
+fn _fuzz_urls() {
+    var base = "https://example.com/o/r/releases/tool-1.0~rc1+x86_64.bin?dl=1#top";
+    var n = strlen(base);
+    var named = 0;
+    var i = 0;
+    while (i < FUZZ_URL) {
+        var m = 0;
+        var buf = _damaged(base, n, &m);
+        var url = alloc(m + 1);
+        memcpy(url, buf, m);
+        store8(url + m, 0);
+        var name = _src_file_name(url);
+        if (name != 0) {
+            named = named + 1;
+            if (_name_is_safe(name) == 0) { _fail("_src_file_name: unsafe name, round ", i); }
+        }
+        i = i + 1;
+    }
+    _say("urls, named: ", named);
+    return 0;
+}
+
+# ----------------------------------------------------------------------
+
 fn main() {
     alloc_init();
-    fuzz_main("test", 4);
-    println("fuzz: ok");
+    var given = _parse_uint_cstr(getenv("FUZZ_SEED"));
+    if (given >= 0) { _seed = given; }
+    _clear(_root());
+    sys_mkdir(_root(), 0x1FF);
+    sys_mkdir("/tmp/takumi-fuzz/a", 0x1FF);
+    sys_mkdir("/tmp/takumi-fuzz/a/b", 0x1FF);
+
+    _fuzz_packages();
+    _fuzz_archives();
+    _fuzz_recipes();
+    _fuzz_urls();
+
+    _clear(_root());
+    _say("failures: ", _bad);
+    if (_bad != 0) { return 1; }
     return 0;
 }
 
 var r = main();
-syscall(60, r);
+syscall(SYS_EXIT, r);

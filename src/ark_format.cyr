@@ -25,10 +25,9 @@
 #   TRAILER:      32B root_hash = SHA-256(bytes [0, R)) | u8 has_sig
 #                   | [32B pubkey | 64B ed25519(sig over root_hash) if signed]
 #
-# Manifest TOML escaping is symmetric and self-contained: ark_write
-# escapes (\, ", newline, tab, CR), ark_read un-escapes. bayan's
-# toml_parse delimits escaped strings correctly but does NOT un-escape,
-# so we never rely on it to (verified against bayan 2.3.1).
+# Manifest strings are TOML basic strings. ark_write escapes \, ", newline, tab
+# and CR; bayan's parser un-escapes them on the way back, so ark_read must not
+# do it again.
 
 # --- format constants -------------------------------------------------
 
@@ -178,60 +177,7 @@ fn _man_to_toml(m) {
     return str_builder_build(sb);
 }
 
-# --- manifest TOML un-escape (read side) ------------------------------
-
-# Reverse _toml_escape_into. Returns a fresh NUL-terminated cstr.
-fn _unescape_bytes(data, n) {
-    var buf = alloc(n + 1);
-    var o = 0;
-    var i = 0;
-    while (i < n) {
-        var c = load8(data + i) & 0xFF;
-        if (c == 92) {
-            if (i + 1 < n) {
-                var d = load8(data + i + 1) & 0xFF;
-                if (d == 92) { store8(buf + o, 92); o = o + 1; i = i + 2; }
-                else { if (d == 34) { store8(buf + o, 34); o = o + 1; i = i + 2; }
-                    else { if (d == 110) { store8(buf + o, 10); o = o + 1; i = i + 2; }
-                        else { if (d == 116) { store8(buf + o, 9); o = o + 1; i = i + 2; }
-                            else { if (d == 114) { store8(buf + o, 13); o = o + 1; i = i + 2; }
-                                else { store8(buf + o, c); o = o + 1; i = i + 1; } } } } }
-            } else {
-                store8(buf + o, c); o = o + 1; i = i + 1;
-            }
-        } else {
-            store8(buf + o, c); o = o + 1; i = i + 1;
-        }
-    }
-    store8(buf + o, 0);
-    return buf;
-}
-
-fn _toml_unescape(s) { return _unescape_bytes(str_data(s), str_len(s)); }
-fn _toml_unescape_cstr(c) { return _unescape_bytes(c, strlen(c)); }
-
-# bayan_toml_get_by_cstr + un-escape -> fresh cstr, or 0 if key absent.
-fn _man_get_str(pairs, key) {
-    var s = bayan_toml_get_by_cstr(pairs, key);
-    if (s == 0) { return 0; }
-    return _toml_unescape(s);
-}
-
-# Parse + un-escape an inline string array into a vec of cstr. Package
-# names carry no escapes in practice, but we un-escape for symmetry.
-fn _man_get_arr(pairs, key) {
-    var s = bayan_toml_get_by_cstr(pairs, key);
-    if (s == 0) { return vec_new(); }
-    var raw = _parse_array_cstrs(s);
-    var out = vec_new();
-    var i = 0;
-    var n = vec_len(raw);
-    while (i < n) {
-        vec_push(out, _toml_unescape_cstr(vec_get(raw, i)));
-        i = i + 1;
-    }
-    return out;
-}
+# --- manifest parsing (read side) -------------------------------------
 
 # Read a non-negative manifest integer from an untrusted .ark; a negative value
 # falls back to `dflt` so a hostile manifest can't feed a consumer a negative
@@ -244,19 +190,19 @@ fn _man_uint(pairs, key, dflt) {
 
 fn _man_from_pairs(pairs) {
     var m = man_alloc();
-    man_set_name(m, _man_get_str(pairs, "name"));
-    man_set_version(m, _man_get_str(pairs, "version"));
+    man_set_name(m, _get_cstr(pairs, "name"));
+    man_set_version(m, _get_cstr(pairs, "version"));
     man_set_release(m, _man_uint(pairs, "release", 1));
-    man_set_description(m, _man_get_str(pairs, "description"));
-    man_set_arch(m, _man_get_str(pairs, "arch"));
+    man_set_description(m, _get_cstr(pairs, "description"));
+    man_set_arch(m, _get_cstr(pairs, "arch"));
     man_set_size_installed(m, _man_uint(pairs, "size_installed", 0));
     man_set_build_date(m, _man_uint(pairs, "build_date", 0));
-    man_set_builder(m, _man_get_str(pairs, "builder"));
-    man_set_source_url(m, _man_get_str(pairs, "source_url"));
-    man_set_source_hash(m, _man_get_str(pairs, "source_hash"));
-    man_set_license(m, _man_get_str(pairs, "license"));
-    man_set_groups(m, _man_get_arr(pairs, "groups"));
-    man_set_depends(m, _man_get_arr(pairs, "depends"));
+    man_set_builder(m, _get_cstr(pairs, "builder"));
+    man_set_source_url(m, _get_cstr(pairs, "source_url"));
+    man_set_source_hash(m, _get_cstr(pairs, "source_hash"));
+    man_set_license(m, _get_cstr(pairs, "license"));
+    man_set_groups(m, _get_array_cstrs(pairs, "groups"));
+    man_set_depends(m, _get_array_cstrs(pairs, "depends"));
     return m;
 }
 
@@ -594,6 +540,10 @@ fn ark_read(path_cstr, max_len) {
     var sections = toml_parse(mstr);
     var pairs = _find_section(sections, "manifest");
     if (pairs == 0) { return 0; }
+    # ark_write makes neither of these, and what came back would not be what the
+    # manifest says: half of a text, or a list without its names.
+    if (_nul_key(pairs) != 0) { return 0; }
+    if (_bad_array(pairs, "groups") == 1 || _bad_array(pairs, "depends") == 1) { return 0; }
     var manifest = _man_from_pairs(pairs);
 
     # File index.
@@ -672,6 +622,8 @@ fn ark_read(path_cstr, max_len) {
         var e = vec_get(entries, i);
         if (_afe_has_payload(e) == 1) {
             var sz = afe_size(e);
+            # The size is the index's own claim: hash only what the data block holds.
+            if (_ark_in(cursor, sz, u_len) != 1) { return 0; }
             var hh = afe_sha256(e);
             if (hh != 0) {
                 if (strlen(hh) == 64) {

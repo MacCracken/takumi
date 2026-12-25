@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.0.x   | Yes       |
+| 1.1.x   | Yes       |
 
 ## Reporting a Vulnerability
 
@@ -43,10 +43,14 @@ Key controls:
   mode. takumi records setuid/setgid when a recipe asks for it; ark decides
   whether to install it ([ADR 0016](docs/adr/0016-file-modes.md)).
 - **Robust `.ark` reader**: all length/offset fields are bounds-validated against
-  the verified region; a malformed package is rejected, never an OOB read.
+  the verified region; a malformed package is rejected, never an OOB read. (Up to
+  1.1.6 one field was not: a file's size in the index.)
+- **Fuzzed parsers**: CI damages packages, source archives, recipes and URLs in
+  some 40,000 fixed rounds (`tests/takumi.fcyr`). It is not guided by coverage.
 - **Strict recipe validation**: rejects unsafe package/dependency names (path
-  traversal, control bytes), non-https remote URLs, and malformed SHA-256 — early
-  and with clear errors.
+  traversal, control bytes), text that holds a NUL, lists that are not arrays of
+  quoted names, non-https remote URLs, and malformed SHA-256 — early and with
+  clear errors.
 - **Reproducible builds**: same recipe + sources + `SOURCE_DATE_EPOCH` →
   byte-identical `.ark`.
 

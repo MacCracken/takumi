@@ -5,11 +5,11 @@
 **Takumi** (Japanese: 匠 — master craftsman) — Package build system for AGNOS (.ark packages from CYML recipes). CYML is TOML-header + markdown-body in one file — structured recipe metadata above `---`, prose build notes / maintainer commentary below.
 
 - **Type**: Binary
-- **Language**: Cyrius (toolchain pinned in `cyrius.cyml`; currently 6.7.18).
+- **Language**: Cyrius (toolchain pinned in `cyrius.cyml`; currently 6.7.24).
   The original Rust implementation is preserved under `rust-old/` as a
   historical reference — the Cyrius port reached feature parity and shipped 1.0.
 - **License**: GPL-3.0-only
-- **Version**: SemVer 1.0.0 (source of truth: `VERSION` → mirrored in `cyrius.cyml` `version =` and in the builder stamp in `src/package.cyr`, plus `takumi_version()` in `src/cli.cyr`; the recipe in zugot also tracks it)
+- **Version**: SemVer (source of truth: `VERSION`, which `cyrius.cyml` reads. `takumi_version()` in `src/package.cyr` is the one copy in the source: `takumi version` prints it, and the builder stamp in every package is made from it. The recipe in zugot also tracks it)
 - **Genesis repo**: [agnosticos](https://github.com/MacCracken/agnosticos)
 - **Philosophy**: [AGNOS Philosophy & Intention](https://github.com/MacCracken/agnosticos/blob/main/docs/philosophy.md)
 - **First-party standards**: [First-Party Application Standards](https://github.com/MacCracken/agnosticos/blob/main/docs/development/applications/first-party-standards.md)
@@ -39,7 +39,7 @@ ark (builds packages from zugot recipes). Takumi reads `.cyml` recipes from the 
 
 1. Work phase — new features, roadmap items, bug fixes
 2. Cleanliness check: `cyrius fmt src/*.cyr --check`, `cyrius lint src/*.cyr` (0 warnings), `cyrius vet src/main.cyr`, `cyrius deny src/main.cyr`, `cyrius doc --check src/main.cyr` (or `cyrius audit` for the bundled equivalent)
-3. Test + benchmark additions for new code (`tests/*.tcyr`, `tests/*.bcyr`)
+3. Test + benchmark additions for new code (`tests/*.tcyr`, `tests/*.bcyr`); for a parser, also `cyrius fuzz --poison=ab tests/takumi.fcyr`
 4. Run benchmarks (`cyrius bench tests/takumi.bcyr` + `./scripts/bench-history.sh` when present)
 5. Internal review — performance, memory, security, throughput, correctness
 6. Cleanliness check — must be clean after review
@@ -47,7 +47,7 @@ ark (builds packages from zugot recipes). Takumi reads `.cyml` recipes from the 
 8. Run benchmarks again — prove the wins
 9. If review heavy → return to step 5
 10. Documentation — update CHANGELOG, roadmap, docs, ADRs, source citations (see [Documentation Standards](#documentation-standards))
-11. Version check — `VERSION`, `cyrius.cyml` (`version =`), and the recipe in zugot all in sync
+11. Version check — `VERSION`, `takumi_version()` in `src/package.cyr`, and the recipe in zugot all in sync
 12. Return to step 1
 
 ### Task Sizing

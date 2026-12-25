@@ -198,7 +198,10 @@ fn sec_ldflags(s) { return load64(s + SEC_LDFLAGS); }
 
 # ---------------------------------------------------------------------------
 # BuildRecipe — the whole recipe, composed of the five above.
-# Each field is a pointer to the matching sub-struct.
+# Each of those fields is a pointer to the matching sub-struct. faults is a vec
+# of cstrings, what the parser could not take over as it was written: empty
+# until the parser sets it. validate_recipe refuses a recipe that has any, and
+# tbs_load_all_recipes does not load it.
 # ---------------------------------------------------------------------------
 
 enum RecipeOff {
@@ -207,7 +210,8 @@ enum RecipeOff {
     REC_DEPENDS = 16;
     REC_BUILD = 24;
     REC_SECURITY = 32;
-    REC_SIZE = 40;
+    REC_FAULTS = 40;
+    REC_SIZE = 48;
 }
 
 fn recipe_new(package, source, depends, build, security) {
@@ -217,6 +221,7 @@ fn recipe_new(package, source, depends, build, security) {
     store64(r + REC_DEPENDS, depends);
     store64(r + REC_BUILD, build);
     store64(r + REC_SECURITY, security);
+    store64(r + REC_FAULTS, vec_new());
     return r;
 }
 
@@ -225,3 +230,5 @@ fn recipe_source(r) { return load64(r + REC_SOURCE); }
 fn recipe_depends(r) { return load64(r + REC_DEPENDS); }
 fn recipe_build(r) { return load64(r + REC_BUILD); }
 fn recipe_security(r) { return load64(r + REC_SECURITY); }
+fn recipe_faults(r) { return load64(r + REC_FAULTS); }
+fn recipe_set_faults(r, faults) { store64(r + REC_FAULTS, faults); return 0; }

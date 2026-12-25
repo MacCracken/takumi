@@ -5,8 +5,9 @@
 # rule its own name and test surface; a future orchestrator in validate.cyr
 # will compose them into the full recipe-validation routine.
 #
-# Inputs are cstrings. NUL is implicit (strlen stops at NUL), so the Rust
-# `contains('\0')` check is unnecessary here — a cstring cannot embed NUL.
+# Inputs are cstrings, which end at the first NUL, so the Rust
+# `contains('\0')` check cannot be made here: the parser makes it, and
+# validate_recipe refuses what it found (recipe_faults).
 # Character classes are ASCII-only by design: package names and hashes
 # must be reproducible and unambiguous. The Rust impl used
 # `char::is_alphanumeric`, which accepts Unicode and would allow
@@ -55,7 +56,7 @@ fn byte_is_allowed_name_char(c) {
 # ---------------------------------------------------------------------------
 
 # Any unsafe byte present: '/', ' ', '\', or a ".." substring.
-# NUL is impossible in a cstring and is checked implicitly.
+# A NUL cannot be seen in a cstring; the parser looks for it.
 fn name_contains_unsafe(s) {
     var len = strlen(s);
     var i = 0;
@@ -243,6 +244,14 @@ fn validate_recipe(recipe) {
     var dep = recipe_depends(recipe);
     var bld = recipe_build(recipe);
     var sec = recipe_security(recipe);
+
+    # What the parser could not take over as it was written.
+    var faults = recipe_faults(recipe);
+    var i = 0;
+    while (i < vec_len(faults)) {
+        vec_push(errors, vec_get(faults, i));
+        i = i + 1;
+    }
 
     # Package name — fatal checks, first-hit wins.
     var name = pkg_name(pkg);

@@ -7,6 +7,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-24
+
+The move from cyrius 6.7.18 to 6.7.24, and seven faults of 1.1.6 that it brought to light. The `.ark` format is the same
+v2.
+
+### Fixed
+
+- ⚠ **Files that a build step writes from a heredoc were damaged.** takumi changed every line of a recipe that starts
+  with `[section]` into `[[section]]`, also inside a multi-line step. So a systemd unit was installed with `[[Unit]]`, a
+  desktop file with `[[Desktop Entry]]`, and a shell test that starts a line became `[[ … ]]`. In zugot that is 150
+  lines in 60 of the 574 recipes, in bazaar 10 lines in 5 of the 90. **Packages built from those recipes need a
+  rebuild**, except four: in `coreutils`, `cyim`, `firecracker` and `owl` only shell tests are concerned, and bash
+  gives `[[ -f x ]]` the same answer as `[ -f x ]`. Where `/bin/sh` is another shell, they need it too. The rewrite
+  is gone, because cyrius's TOML parser reads `[section]` itself.
+- **`ark_read` could read outside the package and crash.** An unsigned package can give any size for a file in its
+  index. One larger than the data that is left, or a negative one, was hashed all the same. Such a package is refused
+  now.
+- **`ark_read` changed strings that contain a backslash.** The TOML parser had already un-escaped the manifest, and
+  `ark_read` did it again: a description with `C:\new` came back with a newline in it. An element of `groups` or
+  `depends` that holds a quote was split in two. The bytes that `ark_write` produces were right. A manifest whose
+  `groups` or `depends` is not an array of quoted strings is refused now; `ark_write` makes none.
+- **Arrays in a recipe are read as TOML.** A quoted name inside a comment counted as an element, a name in single
+  quotes was dropped, and escapes were left as written.
+- ⚠ **A list that is not an array of quoted names is refused**, with a message that names it: `groups`, `patches`,
+  `runtime`, `build` and `hardening`. 1.1.6 took what it found between double quotes. So `["a" "b"]`, where the comma is
+  missing, was read as two names. A name without quotes and a string in place of the array were dropped without a word,
+  and a quote missing at the end of a line dropped the names on the lines after it. A name in triple quotes, which TOML
+  allows, is refused too.
+- **A string that holds a NUL (`\u0000`) is refused**, in a recipe and in a package's manifest. The text ended there
+  without a word: a build step lost the rest of its commands, a package's name its last part.
+- ⚠ **`takumi list`, `order` and `build` name every recipe that is refused for one of these two**, and end with 1, as
+  `validate` does. `list` prints the other recipes first. `order` prints no order and `build` builds nothing, because
+  an order without such a recipe, or without its dependencies, could be wrong. That holds also when the mistake leaves no
+  recipe to read. With the closing `]` missing, for example, a list takes the `[source]` section after it with it. 1.1.6
+  left such a recipe out of all three without a word.
+- None of zugot's 574 recipes and bazaar's 90 is refused for these two rules, and none of their lists reads differently.
+- **Every package said that `takumi/1.0.0` built it.** The stamp now carries the real version, from the same place as
+  `takumi version`.
+
+### Changed
+
+- **cyrius 6.7.24**, from 6.7.18.
+- **sankoch and sigil come from the stdlib again** (2.10.2 and 3.14.9). It carries newer ones than the two `[deps]` entries
+  asked for, and the entry for sigil had no effect but a warning in every build. The program is 2,560,544 bytes,
+  from 3,097,080.
+- ⚠ **Packages differ byte for byte from 1.1.6's**, because the stamp in the manifest is another one. The compressed
+  data is the same. A rebuild with the same takumi is still identical.
+- `lib/agnosys.cyr` and `lib/sankoch-tar.cyr`, which nothing uses any more, are gone.
+- The `LICENSE` notice says version 3 of the License only, as `cyrius.cyml` always did.
+- CI downloads the cyrius installer before it runs it, so a failed download stops the job there, and checks `lib/` and
+  `cyrius.lock` against the pin with `cyrius deps --locked`.
+
+### Added
+
+- **A fuzz harness** (`tests/takumi.fcyr`, which was a stub): it damages packages, source archives, recipes and
+  source URLs in about 40,000 rounds from a fixed seed. CI runs it with `cyrius fuzz --poison=ab`. It is not guided by
+  coverage. Without the index check above, it crashes the reader.
+- The [roadmap](docs/development/roadmap.md) has a plan for sources and packages over 2000 MiB.
+
+### Known
+
+- A `.cyml` file that gives no recipe for another reason, such as a required field that is missing or an unknown
+  hardening name, is still left out of `takumi list`, `order` and `build` without a word. `takumi validate` says "parse
+  failed" for it. No recipe of zugot or bazaar is one.
+
+### Verification
+
+- `cyrius test`: 1172 → **1308 passed, 0 failed**. New: a recipe whose steps hold lines that start with `[`, the arrays
+  above, 26 lists that are or are not arrays of names, NULs, what each command answers when a recipe in the directory is
+  refused, manifest strings with every escape, manifests that `ark_write` would not write, index sizes that are too
+  large, one byte too large and negative, and the version against `VERSION`.
+- `scripts/integration.sh` compares what `validate` (its errors), `list`, `order` and `build` print, word for word, for a
+  recipe with a comma missing, one with a bracket missing before `[source]`, and one with a NUL in a hardening name.
+- Fifty-eight mutants of the new code each failed a test or `scripts/integration.sh`.
+- The check of a list agrees with Python's `tomllib` on the lists in 1.7 million short texts made of quotes, commas,
+  brackets, comments and line breaks, and so do the names. Two differences are known: triple quotes are refused, and a
+  backslash that starts no escape stays as written. What stands behind the closing bracket on its line is not looked at,
+  as before.
+- All 574 zugot recipes and bazaar's 90, parsed by 1.1.6 and by this: no field differs but the steps, and the same
+  ones validate. `takumi list` and `takumi order` print the same for both trees.
+- The same two recipes built by 1.1.6 and by this. The one with no line that starts with `[` gives the same package but for
+  the stamp and the root hash. The other installs `[[Unit]]` with 1.1.6, and `[Unit]` with this.
+- `scripts/integration.sh` passes, the zugot sweep included (570 of 574 recipes validate, as with 1.1.6 on the same
+  recipes). It waits for its local servers now, up to 30 seconds. A fixed second was too short on a busy machine and
+  made it fail.
+- Benchmarks, 1.1.6 → this, in turns on a busy machine. The lowest of 34 runs each: `ark_write_26_files_signed`
+  9.27 → 2.81 ms, `sha256_1mb` 9.63 → 1.20 ms, `extract_tar_gz_10x400` 445 → 319 µs, `extract_tar_xz_10x400` 572 → 455 µs.
+  14 of the 15 are faster by that measure. `create_file_list_26_files` was 8 % slower (496 → 536 µs), so it was measured
+  again with the parser alone. The lowest of 150 runs each: `create_file_list_26_files` 554 → 484 µs, `parse_full_recipe`
+  59.4 → 45.8 µs.
+
 ## [1.1.6] - 2026-12-10
 
 ### Fixed

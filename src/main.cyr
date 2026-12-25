@@ -1,5 +1,5 @@
 # takumi — package build system for AGNOS.
-# Cyrius port (in progress); Rust reference lives in rust-old/.
+# The original Rust implementation is kept in rust-old/ for reference.
 
 include "src/types.cyr"
 include "src/validate.cyr"

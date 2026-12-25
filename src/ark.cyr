@@ -38,10 +38,9 @@ enum ManOff {
     MAN_SIZE = 104;
 }
 
-# ArkManifest has 13 fields — too many for a single direct constructor
-# call on Cyrius 5.5.23 (the 9-arg ceiling corrupts middle positions;
-# see `feedback_cyrius_arg_limit`). Use the zero-init + chained-setter
-# pattern sigil uses for `trust_policy`.
+# ArkManifest has 13 fields, all strings, vecs and numbers that a positional
+# call could swap unnoticed. Use the zero-init + chained-setter pattern sigil
+# uses for `trust_policy`.
 #
 # A fresh alloc from the bump allocator is already zeroed, so we rely
 # on that for field defaults: every field starts at `0` (None / empty).

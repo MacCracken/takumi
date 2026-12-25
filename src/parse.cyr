@@ -12,74 +12,11 @@
 # section, missing required field, unknown hardening flag). The
 # validator in src/validate.cyr layers more thorough recipe checks on
 # top once a recipe is parsed. This split keeps the parser strict but
-# narrow.
-
-# ---------------------------------------------------------------------------
-# Header normalization.
-#
-# lib/toml.cyr was written for vidya content and only recognizes
-# `[[section]]` (arrays-of-tables). CYML recipes use plain `[section]`
-# (single-bracket tables) for [package], [source], etc. This
-# preprocessor promotes every line-leading `[x]` to `[[x]]` before we
-# hand the buffer to toml_parse, leaving already-`[[y]]` lines alone.
-# Only touches bytes at line starts, so brackets inside string values
-# (e.g. `configure = "./config --[x]"`) are untouched.
-# ---------------------------------------------------------------------------
-
-fn _cyml_header_normalize(src) {
-    var data = str_data(src);
-    var len = str_len(src);
-    # Worst case doubles every byte (every `[` and `]` grows).
-    var buf = alloc(len * 2 + 16);
-    var out = 0;
-    var i = 0;
-    while (i < len) {
-        var at_start = 0;
-        if (i == 0) { at_start = 1; }
-        if (i > 0) {
-            if (load8(data + i - 1) == 10) { at_start = 1; }
-        }
-        var promoted = 0;
-        if (at_start == 1) {
-            if (load8(data + i) == 91) {
-                var already_double = 0;
-                if (i + 1 < len) {
-                    if (load8(data + i + 1) == 91) { already_double = 1; }
-                }
-                if (already_double == 0) {
-                    var close_pos = i + 1;
-                    var found_close = 0;
-                    while (close_pos < len) {
-                        var cc = load8(data + close_pos);
-                        if (cc == 93) { found_close = 1; break; }
-                        if (cc == 10) { break; }
-                        close_pos = close_pos + 1;
-                    }
-                    if (found_close == 1) {
-                        store8(buf + out, 91); out = out + 1;
-                        store8(buf + out, 91); out = out + 1;
-                        var j = i + 1;
-                        while (j < close_pos) {
-                            store8(buf + out, load8(data + j));
-                            out = out + 1;
-                            j = j + 1;
-                        }
-                        store8(buf + out, 93); out = out + 1;
-                        store8(buf + out, 93); out = out + 1;
-                        i = close_pos + 1;
-                        promoted = 1;
-                    }
-                }
-            }
-        }
-        if (promoted == 0) {
-            store8(buf + out, load8(data + i));
-            out = out + 1;
-            i = i + 1;
-        }
-    }
-    return str_new(buf, out);
-}
+# narrow. Text that cannot be read as it was written (a list with a comma
+# missing, a string with a NUL) is a fault: a message for the caller, also when
+# the answer is 0. It has to be told, because `list`, `order` and `build` leave
+# out a file that gives 0. The recipe keeps its faults (recipe_faults), and
+# validate_recipe refuses it for them.
 
 # ---------------------------------------------------------------------------
 # Internal helpers — operate on the section / pairs vecs from toml_parse.
@@ -113,41 +50,98 @@ fn _get_int(pairs, key, fallback) {
     return str_to_int(s);
 }
 
-# toml_parse stores an array value as the raw `[…]` literal — this
-# walks that buffer and pulls out each double-quoted entry as a
-# freshly allocated cstring. We don't model non-string arrays (the
-# recipe only uses string arrays) and we don't try to un-escape inner
-# quotes, which the recipe grammar doesn't use either.
+# toml_parse keeps an array value as its raw `[…]` text. bayan splits it into
+# elements, un-escaped and with any comment left out; each one is copied into a
+# fresh cstring. A value that is not an array gives an empty vec.
 fn _parse_array_cstrs(arr_str) {
     var result = vec_new();
-    var data = str_data(arr_str);
-    var len = str_len(arr_str);
-    var pos = 0;
-    while (pos < len) {
-        if (load8(data + pos) == 34) {
-            pos = pos + 1;
-            var start = pos;
-            while (pos < len) {
-                if (load8(data + pos) == 34) { break; }
-                pos = pos + 1;
-            }
-            var slen = pos - start;
-            var buf = alloc(slen + 1);
-            memcpy(buf, data + start, slen);
-            store8(buf + slen, 0);
-            vec_push(result, buf);
-            pos = pos + 1;
-        } else {
-            pos = pos + 1;
-        }
+    var items = bayan_toml_array_parse(arr_str);
+    var i = 0;
+    while (i < vec_len(items)) {
+        vec_push(result, str_cstr(vec_get(items, i)));
+        i = i + 1;
     }
     return result;
 }
 
+# 1 if the pair is an array of strings: `["a", 'b']`, with a comma between any
+# two, one after the last if you like, and line breaks and comments outside the
+# strings. bayan does not check that. It splits at the commas, so `["a" "b"]` is
+# one element to it, with the quotes in the middle. A string in triple quotes is
+# not taken either.
+fn _is_string_array(pair) {
+    if (bayan_toml_pair_is_array(pair) == false) { return 0; }
+    var p = str_data(bayan_toml_pair_value(pair));
+    var n = str_len(bayan_toml_pair_value(pair));
+    var want = 1;                                # 1 where a string may come next
+    var i = 1;                                   # past the `[`
+    while (i < n) {
+        var c = load8(p + i);
+        i = i + 1;
+        if (c == 93) {
+            return 1;
+        } elif (c == 44) {
+            if (want == 1) { return 0; }
+            want = 1;
+        } elif (c == 35) {
+            while (i < n && load8(p + i) != 10) { i = i + 1; }
+        } elif (c == 34 || c == 39) {
+            if (want == 0) { return 0; }
+            want = 0;
+            while (i < n && load8(p + i) != c) {
+                if (c == 34 && load8(p + i) == 92) { i = i + 1; }
+                i = i + 1;
+            }
+            i = i + 1;                           # past the closing quote
+        } elif (c != 32 && c != 9 && c != 10 && c != 13) {
+            return 0;
+        }
+    }
+    return 0;                                    # a string or the array is not closed
+}
+
+# 1 if `key` is there and is not an array of strings.
+fn _bad_array(pairs, key) {
+    var p = bayan_toml_get_pair_by_cstr(pairs, key);
+    if (p == 0) { return 0; }
+    if (_is_string_array(p) == 1) { return 0; }
+    return 1;
+}
+
+# The strings of an array. Empty when the key is absent, and when _bad_array says
+# that it is not an array of strings: the caller has to ask.
 fn _get_array_cstrs(pairs, key) {
+    if (_bad_array(pairs, key) == 1) { return vec_new(); }
     var s = bayan_toml_get_by_cstr(pairs, key);
     if (s == 0) { return vec_new(); }
     return _parse_array_cstrs(s);
+}
+
+fn _str_has_nul(s) {
+    if (memchr(str_data(s), 0, str_len(s)) >= 0) { return 1; }
+    return 0;
+}
+
+# The key (a Str) of the first pair with a NUL in a string, or 0. `\u0000` makes
+# one. A cstring ends there, so the rest of the text would be lost, and a check
+# would see a shorter name than the one that was written.
+fn _nul_key(pairs) {
+    var i = 0;
+    while (i < vec_len(pairs)) {
+        var pair = vec_get(pairs, i);
+        var v = bayan_toml_pair_value(pair);
+        if (_str_has_nul(v) == 1) { return bayan_toml_pair_key(pair); }
+        if (bayan_toml_pair_is_array(pair) == true) {
+            var items = bayan_toml_array_parse(v);
+            var j = 0;
+            while (j < vec_len(items)) {
+                if (_str_has_nul(vec_get(items, j)) == 1) { return bayan_toml_pair_key(pair); }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
 }
 
 # Returns 0 if any hardening name is unrecognized — matching Rust's
@@ -252,6 +246,46 @@ fn _parse_security(sections) {
 }
 
 # ---------------------------------------------------------------------------
+# Faults: what the header says and the recipe cannot hold.
+# ---------------------------------------------------------------------------
+
+fn _add_fault(faults, section, key, what) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "[");
+    str_builder_add(sb, section);
+    str_builder_add_cstr(sb, "] ");
+    str_builder_add(sb, key);
+    str_builder_add_cstr(sb, what);
+    vec_push(faults, str_cstr(str_builder_build(sb)));
+    return 0;
+}
+
+fn _check_array(faults, sections, section, key) {
+    if (_bad_array(_find_section(sections, section), key) == 1) {
+        _add_fault(faults, str_from(section), str_from(key), " is not a list of quoted names with commas between them");
+    }
+    return 0;
+}
+
+# Adds a message to `faults` for each list with a mistake, and for the first key in
+# each section whose text holds a NUL. A sound header has none.
+fn _add_recipe_faults(faults, sections) {
+    var i = 0;
+    while (i < vec_len(sections)) {
+        var s = vec_get(sections, i);
+        var key = _nul_key(toml_section_pairs(s));
+        if (key != 0) { _add_fault(faults, toml_section_name(s), key, " holds a NUL character"); }
+        i = i + 1;
+    }
+    _check_array(faults, sections, "package", "groups");
+    _check_array(faults, sections, "source", "patches");
+    _check_array(faults, sections, "depends", "runtime");
+    _check_array(faults, sections, "depends", "build");
+    _check_array(faults, sections, "security", "hardening");
+    return 0;
+}
+
+# ---------------------------------------------------------------------------
 # Public entry points.
 # ---------------------------------------------------------------------------
 
@@ -259,12 +293,20 @@ fn _parse_security(sections) {
 # heap allocations, so the caller's buffer can be discarded as soon
 # as this returns.
 fn recipe_parse_str(data, len) {
+    return recipe_parse_str_faults(data, len, vec_new());
+}
+
+# The same, and it adds what is wrong with the text to `faults`, a vec of
+# messages. A fault can be the reason for a 0: a list with no closing bracket
+# takes the [source] section after it with it.
+fn recipe_parse_str_faults(data, len, faults) {
     var doc = cyml_parse(data, len);
     var hdr_ptr = cyml_doc_header(doc);
     var hdr_len = cyml_doc_header_len(doc);
     if (hdr_len == 0) { return 0; }
     var hdr = str_new(hdr_ptr, hdr_len);
-    var sections = toml_parse(_cyml_header_normalize(hdr));
+    var sections = toml_parse(hdr);
+    _add_recipe_faults(faults, sections);
 
     var pkg = _parse_package(sections);
     if (pkg == 0) { return 0; }
@@ -275,14 +317,21 @@ fn recipe_parse_str(data, len) {
     var sec = _parse_security(sections);
     if (sec == 0) { return 0; }
 
-    return recipe_new(pkg, src, dep, bld, sec);
+    var r = recipe_new(pkg, src, dep, bld, sec);
+    recipe_set_faults(r, faults);
+    return r;
 }
 
 # Read `path` and parse it as CYML. 256KB ceiling — matches the
 # toml_parse_file / cyml parser's own limit.
 fn recipe_parse_file(path) {
+    return recipe_parse_file_faults(path, vec_new());
+}
+
+# The same, with the faults of recipe_parse_str_faults.
+fn recipe_parse_file_faults(path, faults) {
     var buf = alloc(262144);
     var n = file_read_all(path, buf, 262144);
     if (n <= 0) { return 0; }
-    return recipe_parse_str(buf, n);
+    return recipe_parse_str_faults(buf, n, faults);
 }

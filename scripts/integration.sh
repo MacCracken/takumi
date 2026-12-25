@@ -28,6 +28,16 @@ check() { # <description> <expected-exit> <actual-exit>
   fi
 }
 
+# Wait until something answers on loopback port $1, at most 30 seconds. A server
+# can take longer than a second to start on a busy machine.
+wait_port() {
+  for _ in $(seq 300); do
+    if (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; then return 0; fi
+    sleep 0.1
+  done
+  echo "  no server on port $1"
+}
+
 # Path of the single .ark a build produced for <pkg>. takumi names artifacts
 # <name>-<sanitized-version>.ark (ark's cache contract — '.' and other non
 # [A-Za-z0-9-_] chars map to '_'), so match by name prefix rather than
@@ -57,6 +67,68 @@ echo "== list / order / build over fixtures dir =="
 "$BIN" list "$FIXTURES" >/dev/null 2>&1;   check "list" 0 $?
 "$BIN" order "$FIXTURES" >/dev/null 2>&1;  check "order" 0 $?
 "$BIN" build "$FIXTURES" >/dev/null 2>&1;  check "build (dry-run plan)" 2 $?
+
+# One recipe with a mistake in a list, next to sound ones. No command may take
+# it for a recipe without dependencies, and none may leave it out in silence:
+# each names the file and the list, and ends with 1.
+echo "== a list with a mistake in it =="
+REC=/tmp/takumi-it-list
+rm -rf "$REC" /tmp/takumi-build; mkdir -p "$REC"
+local_recipe() { # <name> <the rest of its text>
+  printf '[package]\nname = "%s"\nversion = "1.0"\ndescription = "d"\nlicense = "MIT"\n%s\n' "$1" "$2" > "$REC/$1.cyml"
+}
+says() { # <description> <expected output> <actual output>
+  if [ "$2" = "$3" ]; then
+    echo "  ok   $1"
+  else
+    printf '  FAIL %s\n--- expected\n%s\n--- got\n%s\n' "$1" "$2" "$3"
+    fails=$((fails + 1))
+  fi
+}
+SRC=$'[source]\nlocal = true'
+local_recipe zlib "$SRC"
+local_recipe openssl "$SRC"$'\n[depends]\nruntime = ["zlib"]'
+local_recipe app "$SRC"$'\n[depends]\nruntime = ["zlib", "openssl"]'
+OUT=$("$BIN" order "$REC" 2>&1);      check "order, sound" 0 $?
+says "dependencies first" $'zlib\nopenssl\napp' "$OUT"
+OUT=$("$BIN" list "$REC" 2>&1);       check "list, sound" 0 $?
+says "sorted by name" $'app  1.0\nopenssl  1.0\nzlib  1.0' "$OUT"
+
+refused() { # <the fault> <how validate begins>
+  local line="invalid recipe: $REC/app.cyml: $1"
+  OUT=$("$BIN" validate "$REC/app.cyml" 2>&1); check "validate" 1 $?
+  says "validate names the list" "$2: $REC/app.cyml"$'\n'"  error: $1" "$(printf '%s' "$OUT" | grep -v '  warning: ')"
+  OUT=$("$BIN" order "$REC" 2>&1);    check "order" 1 $?
+  says "order names it, and prints no order" "order: $line" "$OUT"
+  OUT=$("$BIN" list "$REC" 2>&1);     check "list" 1 $?
+  says "list names it after the others" $'openssl  1.0\nzlib  1.0\n'"list: $line" "$OUT"
+  OUT=$("$BIN" build "$REC" 2>&1);    check "build (dry-run plan)" 1 $?
+  says "build names it, and prints no plan" "build: $line" "$OUT"
+  "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute" 1 $?
+  "$BIN" build "$REC" --execute --keep-going >/dev/null 2>&1; check "build --execute --keep-going" 1 $?
+  if [ -e /tmp/takumi-build ]; then
+    echo "  FAIL something was built"
+    fails=$((fails + 1))
+  else
+    echo "  ok   nothing was built"
+  fi
+}
+echo " - a comma is missing"
+local_recipe app "$SRC"$'\n[depends]\nruntime = ["zlib" "openssl"]'
+refused "[depends] runtime is not a list of quoted names with commas between them" "invalid"
+echo " - the closing bracket is missing, and [source] stands after it"
+local_recipe app $'groups = [\n  "a",\n  "b"\n'"$SRC"
+refused "[package] groups is not a list of quoted names with commas between them" "parse failed"
+echo " - a NUL in a hardening name"
+local_recipe app "$SRC"$'\n[security]\nhardening = ["p\\u0000ie"]'
+refused "[security] hardening holds a NUL character" "parse failed"
+echo " - two mistakes in one recipe"
+local_recipe app "$SRC"$'\n[depends]\nruntime = ["zlib" "openssl"]\nbuild = "make"'
+OUT=$("$BIN" order "$REC" 2>&1);      check "order" 1 $?
+AT="order: invalid recipe: $REC/app.cyml: [depends]"
+NOT="is not a list of quoted names with commas between them"
+says "order names both" "$AT runtime $NOT"$'\n'"$AT build $NOT" "$OUT"
+rm -rf "$REC" /tmp/takumi-build
 
 echo "== build --execute over a LOCAL-only dir (no network) =="
 rm -rf /tmp/takumi-build /tmp/takumi-it-local
@@ -91,7 +163,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
     echo '[build]'; echo 'install = "mkdir -p $PKG/usr/share && cp README $PKG/usr/share/demo-README"'
   } > "$REC/demo.cyml"
   ( cd "$SRV" && python3 -m http.server 8097 >/dev/null 2>&1 & echo $! > /tmp/takumi-it-srv.pid )
-  sleep 1
+  wait_port 8097
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (loopback fetch)" 0 $?
   if [ -n "$(arkpath demo)" ] && [ -f /tmp/takumi-build/demo/pkg/usr/share/demo-README ]; then
     echo "  ok   fetched, verified, extracted, built, packaged demo.ark"
@@ -125,7 +197,7 @@ if command -v python3 >/dev/null 2>&1; then
   plain_recipe "$SHA" > "$REC/tool.cyml"
   python3 -m http.server 8098 --directory "$SRV" >/dev/null 2>&1 &
   SRVPID=$!
-  sleep 1
+  wait_port 8098
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (plain file)" 0 $?
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (plain file, rebuilt)" 0 $?
   INST=/tmp/takumi-build/tool/pkg/usr/bin/tool
@@ -185,7 +257,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 && comma
     echo '[build]'; echo 'install = "grep -q patched app.conf && ! grep -q world app.conf && mkdir -p $PKG/etc && cp app.conf $PKG/etc/demo.conf"'
   } > "$REC/demo.cyml"
   ( cd "$SRV" && python3 -m http.server 8099 >/dev/null 2>&1 & echo $! > /tmp/takumi-it-psrv.pid )
-  sleep 1
+  wait_port 8099
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (patch applied)" 0 $?
   if [ -n "$(arkpath demo)" ] && grep -q patched /tmp/takumi-build/demo/pkg/etc/demo.conf 2>/dev/null; then
     echo "  ok   patch applied to the extracted source, build saw the change"
@@ -224,7 +296,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
     echo '[build]'; echo 'install = "test -f a-rather-deeply-nested-directory-name/and-another-long-segment-here/plus-one-more-to-be-safe/payload.txt && mkdir -p $PKG/etc && cp a-rather-deeply-nested-directory-name/and-another-long-segment-here/plus-one-more-to-be-safe/payload.txt $PKG/etc/pax.txt"'
   } > "$REC/demo.cyml"
   ( cd "$SRV" && python3 -m http.server 8101 >/dev/null 2>&1 & echo $! > /tmp/takumi-it-xsrv.pid )
-  sleep 1
+  wait_port 8101
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (PAX long path)" 0 $?
   if [ -n "$(arkpath demo)" ] && grep -q pax-long-path-payload /tmp/takumi-build/demo/pkg/etc/pax.txt 2>/dev/null; then
     echo "  ok   PAX 'x'/'g' headers parsed, long path reconstructed end to end"
@@ -259,7 +331,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
     echo '[build]'; echo 'install = "test -f a-rather-deeply-nested-directory-name/and-another-long-segment-here/plus-one-more-to-be-safe/payload.txt && mkdir -p $PKG/etc && cp a-rather-deeply-nested-directory-name/and-another-long-segment-here/plus-one-more-to-be-safe/payload.txt $PKG/etc/gnu.txt"'
   } > "$REC/demo.cyml"
   ( cd "$SRV" && python3 -m http.server 8103 >/dev/null 2>&1 & echo $! > /tmp/takumi-it-gsrv.pid )
-  sleep 1
+  wait_port 8103
   "$BIN" build "$REC" --execute >/dev/null 2>&1; check "build --execute (GNU long name)" 0 $?
   if [ -n "$(arkpath demo)" ] && grep -q gnu-long-name-payload /tmp/takumi-build/demo/pkg/etc/gnu.txt 2>/dev/null; then
     echo "  ok   GNU 'L' long-name header parsed, long path reconstructed end to end"
@@ -297,7 +369,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1 \
     echo '[build]'; echo 'make = "make"'; echo 'install = "make DESTDIR=$PKG install"'
   } > "$REC/cprog.cyml"
   ( cd "$SRV" && python3 -m http.server 8102 >/dev/null 2>&1 & echo $! > /tmp/takumi-it-csrv.pid )
-  sleep 1
+  wait_port 8102
   # Tolerant + diagnostic: a real gcc compile under an unprivileged
   # user+net+Landlock sandbox depends on the runner's kernel / Landlock ABI /
   # toolchain layout, so a failure here is reported (with a diagnostic tail) but
@@ -425,7 +497,7 @@ if command -v python3 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
   } > "$REC/um.cyml"
   python3 -m http.server 8104 --directory "$SRV" >/dev/null 2>&1 &
   SRVPID=$!
-  sleep 1
+  wait_port 8104
   for m in 022 077; do
     rm -rf /tmp/takumi-build
     ( umask "$m"; SOURCE_DATE_EPOCH=1700000000 "$BIN" build "$REC" --execute >/dev/null 2>&1 )
