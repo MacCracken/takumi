@@ -157,7 +157,8 @@ fn _toml_kv_arr(sb, key, vec) {
 }
 
 # Serialize an ArkManifest to canonical TOML text (field order == the
-# ManOff struct order, so output is stable).
+# ManOff struct order, so output is stable; `system` stands with `arch`).
+# A reader that does not know `system` passes over it, so the format is v2 still.
 fn _man_to_toml(m) {
     var sb = str_builder_new();
     str_builder_add_cstr(sb, "[[manifest]]\n");
@@ -166,6 +167,7 @@ fn _man_to_toml(m) {
     _toml_kv_int(sb, "release", man_release(m));
     _toml_kv_str(sb, "description", man_description(m));
     _toml_kv_str(sb, "arch", man_arch(m));
+    if (man_system(m) != 0) { _toml_kv_str(sb, "system", man_system(m)); }
     _toml_kv_int(sb, "size_installed", man_size_installed(m));
     _toml_kv_int(sb, "build_date", man_build_date(m));
     _toml_kv_str(sb, "builder", man_builder(m));
@@ -195,6 +197,7 @@ fn _man_from_pairs(pairs) {
     man_set_release(m, _man_uint(pairs, "release", 1));
     man_set_description(m, _get_cstr(pairs, "description"));
     man_set_arch(m, _get_cstr(pairs, "arch"));
+    man_set_system(m, _get_cstr(pairs, "system"));
     man_set_size_installed(m, _man_uint(pairs, "size_installed", 0));
     man_set_build_date(m, _man_uint(pairs, "build_date", 0));
     man_set_builder(m, _get_cstr(pairs, "builder"));

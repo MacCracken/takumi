@@ -14,7 +14,8 @@
 # runs the full pipeline (fetch → verify → unpack → patch → build → package)
 # and exits 0/1. `--keep-going` (-k) attempts every package, skips a failed
 # package's dependents, and prints a built/failed/skipped summary (for driving a
-# whole base-system set). `--require-sandbox` makes a step fail if it can't be
+# whole base-system set). `--system agnos` builds the packages for AGNOS, from the
+# recipes that have a source for it (ADR 0018). `--require-sandbox` makes a step fail if it can't be
 # network-isolated / filesystem-confined (fail-closed). `--signing-key <path>`
 # supplies the ed25519 seed (64 lowercase hex) to sign packages; without it,
 # packages are produced UNSIGNED with a loud warning (never silently). See
@@ -62,7 +63,9 @@ fn _print_usage() {
     println("  list <dir>                  list recipes in a directory");
     println("  order <dir>                 print topological build order");
     println("  build <dir> [-x] [-k]       plan a build, or run it (--execute) into a fake-root");
-    println("                              (--keep-going: build all, skip a failed pkg's deps, then summarize;");
+    println("                              (--system <name>: linux, the default, or agnos: the system the");
+    println("                               packages are for; recipes with no source for it are left out;");
+    println("                               --keep-going: build all, skip a failed pkg's deps, then summarize;");
     println("                               --require-sandbox: fail a step that can't be isolated/confined;");
     println("                               --signing-key <path>: ed25519 seed (64 hex) to sign packages)");
     println("  version                     print version");
@@ -204,7 +207,11 @@ fn cmd_order(dir) {
 # are configurable; staging + outputs live under it. (It is under /tmp, which
 # the Landlock policy grants read-write — see src/sandbox.cyr.)
 fn _cli_build_root() { return "/tmp/takumi-build"; }
-fn _cli_build_out() { return "/tmp/takumi-build/out"; }
+# A folder for each system: a package's name does not say which one it is for.
+fn _cli_build_out(sys) {
+    if (sys == TSYS_AGNOS) { return "/tmp/takumi-build/out-agnos"; }
+    return "/tmp/takumi-build/out";
+}
 
 # Filename sanitizer matching ark's `sanitize_filename` (mela): keep
 # [A-Za-z0-9-_], map everything else (notably '.') to '_'. ark's consumer path
@@ -402,8 +409,9 @@ fn _cli_any_pie(map, order) {
 # a built/failed/skipped summary is printed; exit 1 if anything failed.
 # `require` = `--require-sandbox` (fail a step that can't be isolated/confined).
 # `seed` = 32-byte ed25519 signing seed, or 0 (produce unsigned + warn loudly).
-fn _cli_build_execute(map, order, patch_dir, keep_going, require, seed) {
-    var out_dir = _cli_build_out();
+# `sys` = the TargetSystem; every recipe in `order` has been chosen for it.
+fn _cli_build_execute(map, order, patch_dir, keep_going, require, seed, sys) {
+    var out_dir = _cli_build_out(sys);
     _mkdir_p(out_dir);
     var cfg = _cli_sandbox_report(require);
     if (seed == 0) {
@@ -466,7 +474,21 @@ fn _cli_build_execute(map, order, patch_dir, keep_going, require, seed) {
     return 0;
 }
 
-fn cmd_build(dir, execute, keep_going, require, key_path) {
+# The names in `order` whose recipe has a source for `sys`, in that order, each recipe
+# set to it. The others go to `left`.
+fn _cli_choose_system(map, order, sys, left) {
+    var out = vec_new();
+    var i = 0;
+    while (i < vec_len(order)) {
+        var name = vec_get(order, i);
+        if (recipe_choose(map_get(map, name), sys) == 0) { vec_push(out, name); }
+        else { vec_push(left, name); }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn cmd_build(dir, execute, keep_going, require, key_path, sys) {
     if (is_dir(str_from(dir)) == 0) {
         _cli_say2("build: not a directory: ", dir);
         return 1;
@@ -481,11 +503,11 @@ fn cmd_build(dir, execute, keep_going, require, key_path) {
             return 1;
         }
     }
-    var sys = tbs_new(dir, "", "");
-    tbs_load_all_recipes(sys);
-    var map = tbs_loaded_recipes(sys);
+    var set = tbs_new(dir, "", "");
+    tbs_load_all_recipes(set);
+    var map = tbs_loaded_recipes(set);
     var keys = map_keys(map);
-    var bad = _cli_say_each("build: invalid recipe: ", tbs_faults(sys));
+    var bad = _cli_say_each("build: invalid recipe: ", tbs_faults(set));
     var i = 0;
     while (i < vec_len(keys)) {
         var r = map_get(map, vec_get(keys, i));
@@ -496,13 +518,20 @@ fn cmd_build(dir, execute, keep_going, require, key_path) {
         i = i + 1;
     }
     if (bad == 1) { return 1; }
-    var g = _graph_from_recipes(sys);
+    var g = _graph_from_recipes(set);
     var res_t, res_v = resolve_build_order(load64(g), load64(g + 8));
     if (is_ok(res_t) == 0) {
         println("build: dependency cycle detected");
         return 1;
     }
-    var order = result_unwrap(res_t, res_v);
+    var left = vec_new();
+    var order = _cli_choose_system(map, result_unwrap(res_t, res_v), sys, left);
+    _cli_say2("build: packages for ", tsys_to_cstr(sys));
+    _cli_name_list("  left out, with no source for it: ", left);
+    if (vec_len(order) == 0) {
+        println("build: nothing to build");
+        return 1;
+    }
     println("build plan (in order):");
     i = 0;
     while (i < vec_len(order)) {
@@ -510,7 +539,7 @@ fn cmd_build(dir, execute, keep_going, require, key_path) {
         i = i + 1;
     }
     if (execute == 1) {
-        return _cli_build_execute(map, order, dir, keep_going, require, seed);
+        return _cli_build_execute(map, order, dir, keep_going, require, seed, sys);
     }
     println("build execution: re-run with --execute (runs unprivileged into a fake-root)");
     return 2;
@@ -550,6 +579,7 @@ fn cli_dispatch(args) {
         var rq = 0;
         var keyp = 0;
         var bdir = 0;
+        var sys = TSYS_LINUX;
         var k = 1;
         while (k < n) {
             var a = vec_get(args, k);
@@ -565,6 +595,14 @@ fn cli_dispatch(args) {
                         if (streq(a, "--signing-key") == 1) {
                             if (k + 1 < n) { keyp = vec_get(args, k + 1); k = k + 1; }
                             else { println("build: --signing-key needs a path"); return 2; }
+                        } elif (streq(a, "--system") == 1) {
+                            if (k + 1 >= n) { println("build: --system needs a name"); return 2; }
+                            k = k + 1;
+                            sys = tsys_from_cstr(vec_get(args, k));
+                            if (sys != TSYS_LINUX && sys != TSYS_AGNOS) {
+                                _cli_say2("build: --system is linux or agnos, and not ", vec_get(args, k));
+                                return 2;
+                            }
                         } else {
                             if (bdir == 0) { bdir = a; }
                         }
@@ -574,7 +612,7 @@ fn cli_dispatch(args) {
             k = k + 1;
         }
         if (bdir == 0) { println("build: missing <dir>"); return 2; }
-        return cmd_build(bdir, ex, kg, rq, keyp);
+        return cmd_build(bdir, ex, kg, rq, keyp, sys);
     }
     _cli_say2("unknown command: ", cmd);
     _print_usage();

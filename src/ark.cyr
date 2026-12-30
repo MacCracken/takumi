@@ -35,10 +35,14 @@ enum ManOff {
     MAN_LICENSE = 80;
     MAN_GROUPS = 88;
     MAN_DEPENDS = 96;
-    MAN_SIZE = 104;
+    MAN_SYSTEM = 104;
+    MAN_SIZE = 112;
 }
 
-# ArkManifest has 13 fields, all strings, vecs and numbers that a positional
+# `system` is the TargetSystem the programs are for, by its name (ADR 0018), or 0 in a
+# package that takumi 1.1.7 or earlier made.
+#
+# ArkManifest has 14 fields, all strings, vecs and numbers that a positional
 # call could swap unnoticed. Use the zero-init + chained-setter pattern sigil
 # uses for `trust_policy`.
 #
@@ -59,6 +63,7 @@ fn man_set_source_hash(m, v) { store64(m + MAN_SOURCE_HASH, v); return m; }
 fn man_set_license(m, v) { store64(m + MAN_LICENSE, v); return m; }
 fn man_set_groups(m, v) { store64(m + MAN_GROUPS, v); return m; }
 fn man_set_depends(m, v) { store64(m + MAN_DEPENDS, v); return m; }
+fn man_set_system(m, v) { store64(m + MAN_SYSTEM, v); return m; }
 
 fn man_name(m) { return load64(m + MAN_NAME); }
 fn man_version(m) { return load64(m + MAN_VERSION); }
@@ -73,6 +78,7 @@ fn man_source_hash(m) { return load64(m + MAN_SOURCE_HASH); }
 fn man_license(m) { return load64(m + MAN_LICENSE); }
 fn man_groups(m) { return load64(m + MAN_GROUPS); }
 fn man_depends(m) { return load64(m + MAN_DEPENDS); }
+fn man_system(m) { return load64(m + MAN_SYSTEM); }
 
 # ---------------------------------------------------------------------------
 # ArkFileEntry — one file inside a .ark package.

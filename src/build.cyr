@@ -117,7 +117,9 @@ fn _hardening_for_cc(flags, pie) {
 }
 
 # The `export KEY='VALUE' && …` prelude run before every step: the fake-root
-# (PKG/DESTDIR), hardening CFLAGS/LDFLAGS, plus reproducibility knobs.
+# (PKG/DESTDIR), hardening CFLAGS/LDFLAGS, the system the package is for
+# (TAKUMI_SYSTEM: "linux", "agnos" or "any"; ADR 0018), plus reproducibility knobs.
+# ⚠ Not SYSTEM: make reads its whole environment, and a makefile may have a SYSTEM.
 fn _build_env_prelude(ctx) {
     var sec = recipe_security(bcx_recipe(ctx));
     var pkgdir = bcx_package_dir(ctx);
@@ -130,6 +132,8 @@ fn _build_env_prelude(ctx) {
     str_builder_add_cstr(sb, _sh_squote(pkgdir));
     str_builder_add_cstr(sb, "\nexport DESTDIR=");
     str_builder_add_cstr(sb, _sh_squote(pkgdir));
+    str_builder_add_cstr(sb, "\nexport TAKUMI_SYSTEM=");
+    str_builder_add_cstr(sb, tsys_to_cstr(recipe_system(bcx_recipe(ctx))));
     str_builder_add_cstr(sb, "\nexport CFLAGS=");
     str_builder_add_cstr(sb, _sh_squote(cflags));
     str_builder_add_cstr(sb, "\nexport LDFLAGS=");

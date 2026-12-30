@@ -52,6 +52,32 @@ fn hf_from_cstr(s) {
 }
 
 # ---------------------------------------------------------------------------
+# TargetSystem — the operating system a package's programs are for (ADR 0018).
+# The names are in .ark manifests and in recipes; the numbers are not.
+# ---------------------------------------------------------------------------
+
+enum TargetSystem {
+    TSYS_LINUX = 0;
+    TSYS_AGNOS = 1;
+    TSYS_ANY = 2;          # nothing in it is a program: it fits every system
+}
+
+fn tsys_to_cstr(s) {
+    if (s == TSYS_LINUX) { return "linux"; }
+    elif (s == TSYS_AGNOS) { return "agnos"; }
+    elif (s == TSYS_ANY) { return "any"; }
+    return "unknown";
+}
+
+# -1 for a name that is none of them.
+fn tsys_from_cstr(s) {
+    if (streq(s, "linux") == 1) { return TSYS_LINUX; }
+    elif (streq(s, "agnos") == 1) { return TSYS_AGNOS; }
+    elif (streq(s, "any") == 1) { return TSYS_ANY; }
+    return 0 - 1;
+}
+
+# ---------------------------------------------------------------------------
 # ArkFileType — classification of a file entry inside an .ark package.
 # Symlink target is stored alongside in ArkFileEntry, not here.
 # ---------------------------------------------------------------------------

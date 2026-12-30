@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-30
+
+**A package says which system it is for, Linux or AGNOS, and one recipe can make both.** 1308 → 1371 passed / 0 failed.
+
+### Added
+
+- **`[source.agnos]` in a recipe**, beside `[source]` or alone: where the program for AGNOS comes from. It takes the same keys. `[source]` is
+  for Linux, as before. A recipe with `arch = "any"` has one source, which fits every system. See
+  [ADR 0018](docs/adr/0018-the-system-a-package-is-for.md).
+- **`takumi build <dir> --system agnos`** builds the packages for AGNOS, into `/tmp/takumi-build/out-agnos`. Recipes without a source for the
+  system are left out and named, and it exits 1 when none is left. Without the option it builds for Linux, into `out` as before.
+- **`system` in a package's manifest**: `linux`, `agnos` or `any`. The `.ark` format is still v2, and ark 1.5.5 installs these packages as
+  before.
+- **`TAKUMI_SYSTEM`** in the environment of the build steps, with the same three names.
+
+### Changed
+
+- **A section `[source.<name>]` other than `[source.agnos]` is an error.** It was passed over. No recipe in zugot has one.
+- **Every package differs from the one 1.1.7 made** by the line in its manifest, also with the same `SOURCE_DATE_EPOCH`.
+
 ## [1.1.7] - 2026-12-24
 
 The move from cyrius 6.7.18 to 6.7.24, and seven faults of 1.1.6 that it brought to light. The `.ark` format is the same

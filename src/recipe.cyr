@@ -198,6 +198,9 @@ fn sec_ldflags(s) { return load64(s + SEC_LDFLAGS); }
 
 # ---------------------------------------------------------------------------
 # BuildRecipe — the whole recipe, composed of the five above.
+# A recipe has a source for each system it makes a package for (ADR 0018): the one
+# for Linux, the one for AGNOS, or both. `source` is the one that is being built, and
+# recipe_choose sets it.
 # Each of those fields is a pointer to the matching sub-struct. faults is a vec
 # of cstrings, what the parser could not take over as it was written: empty
 # until the parser sets it. validate_recipe refuses a recipe that has any, and
@@ -211,7 +214,10 @@ enum RecipeOff {
     REC_BUILD = 24;
     REC_SECURITY = 32;
     REC_FAULTS = 40;
-    REC_SIZE = 48;
+    REC_SOURCE_LINUX = 48;
+    REC_SOURCE_AGNOS = 56;
+    REC_SYSTEM = 64;
+    REC_SIZE = 72;
 }
 
 fn recipe_new(package, source, depends, build, security) {
@@ -222,6 +228,9 @@ fn recipe_new(package, source, depends, build, security) {
     store64(r + REC_BUILD, build);
     store64(r + REC_SECURITY, security);
     store64(r + REC_FAULTS, vec_new());
+    store64(r + REC_SOURCE_LINUX, source);
+    store64(r + REC_SOURCE_AGNOS, 0);
+    store64(r + REC_SYSTEM, TSYS_LINUX);
     return r;
 }
 
@@ -232,3 +241,39 @@ fn recipe_build(r) { return load64(r + REC_BUILD); }
 fn recipe_security(r) { return load64(r + REC_SECURITY); }
 fn recipe_faults(r) { return load64(r + REC_FAULTS); }
 fn recipe_set_faults(r, faults) { store64(r + REC_FAULTS, faults); return 0; }
+
+# The source for the TargetSystem `sys`, or 0 when the recipe makes no package for it.
+# A package for any architecture has one source, and it fits every system.
+fn recipe_source_for(r, sys) {
+    if (recipe_is_any(r) == 1) { return load64(r + REC_SOURCE_LINUX); }
+    if (sys == TSYS_AGNOS) { return load64(r + REC_SOURCE_AGNOS); }
+    return load64(r + REC_SOURCE_LINUX);
+}
+fn recipe_is_any(r) {
+    var arch = pkg_arch(recipe_package(r));
+    if (arch == 0) { return 0; }
+    return streq(arch, "any");
+}
+
+# The source for AGNOS. A recipe that has no other one is a recipe for AGNOS.
+fn recipe_set_source_agnos(r, source) {
+    store64(r + REC_SOURCE_AGNOS, source);
+    if (recipe_source(r) == 0) { recipe_choose(r, TSYS_AGNOS); }
+    return 0;
+}
+
+# Build it for `sys` from here on. Returns 0, or -1 when the recipe makes no package
+# for that system: then nothing changes.
+fn recipe_choose(r, sys) {
+    var src = recipe_source_for(r, sys);
+    if (src == 0) { return 0 - 1; }
+    store64(r + REC_SOURCE, src);
+    store64(r + REC_SYSTEM, sys);
+    return 0;
+}
+
+# The system that the package will be for.
+fn recipe_system(r) {
+    if (recipe_is_any(r) == 1) { return TSYS_ANY; }
+    return load64(r + REC_SYSTEM);
+}

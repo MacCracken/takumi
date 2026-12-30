@@ -39,6 +39,10 @@ sha256 = "8d99142afd92576f30b0cd7cb42a8dc6809998bc5d607d88761f512e26c7db20"
 # The source can be a tar archive or one plain file, such as a released binary.
 patches = ["fix-build.patch"]   # optional; applied with `patch -p1` after extract
 
+[source.agnos]                  # optional; the source for AGNOS (see "Linux and AGNOS")
+url = "https://example.com/hello-2.12.1-agnos"
+sha256 = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+
 [depends]
 runtime = ["glibc"]       # runtime dependencies
 build = ["gcc", "make"]   # build-time dependencies
@@ -76,6 +80,7 @@ then, and nothing is built.
 | `takumi order <dir>` | Print the topological build order for a recipe tree. |
 | `takumi build <dir>` | Print the build plan (dry run). |
 | `takumi build <dir> --execute` | Run the full pipeline and write `.ark`s. |
+| `takumi build <dir> --execute --system agnos` | The same, for AGNOS. |
 | `takumi version` / `takumi help` | Version / usage. |
 
 Exit codes: `0` success, `1` operational error (bad input, invalid recipe,
@@ -103,7 +108,36 @@ parse → fetch → verify (sha256) → unpack → patch → build → package (
 5. **Build** — run the `[build]` phases (see below).
 6. **Package** — hash + sign the fake-root into a `.ark`.
 
-Outputs land in `/tmp/takumi-build/out/<name>.ark`.
+Outputs land in `/tmp/takumi-build/out/<name>-<version>.ark`, and those for AGNOS in
+`/tmp/takumi-build/out-agnos/`. Every character of a version that is not a letter, a digit, `-`
+or `_` is a `_` there: `hello-2_12_1.ark`.
+
+## Linux and AGNOS
+
+A program for one does not run on the other, so a package says which it is for, and ark
+refuses the wrong one. A recipe has `[source]` for Linux, `[source.agnos]` for AGNOS, or
+both, and `--system` chooses:
+
+```toml
+[source]
+url = "https://github.com/MacCracken/abacus/releases/download/1.2.0/abacus-1.2.0-linux-amd64"
+sha256 = "3133b44fde91ce6a9164d23176dba14522d8a0e0e57a63d2f8f0e0d7d24ab9c4"
+
+[source.agnos]
+url = "https://github.com/MacCracken/abacus/releases/download/1.2.0/abacus-1.2.0-agnos-amd64"
+sha256 = "7cccea27944e699bb3e7d49d5086ab45a96431b540ce76eb0225e0f969074ff2"
+
+[build]
+install = "install -Dm755 abacus-*-amd64 $PKG/usr/bin/abacus"     # fits both
+```
+
+- A recipe without a source for the chosen system is left out, and takumi names it.
+- Where the steps differ, they can read `$TAKUMI_SYSTEM`: `linux`, `agnos`, or `any`.
+  `case "$TAKUMI_SYSTEM" in agnos) F=--agnos ;; *) F= ;; esac; cyrius build $F src/main.cyr build/x`
+- `arch = "any"` is for a package without programs, such as a library's source. It has one
+  source, and its package fits every system.
+
+See [ADR 0018](../adr/0018-the-system-a-package-is-for.md).
 
 ## Plain-file sources
 

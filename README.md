@@ -86,6 +86,9 @@ Flags for `build --execute` (`-x`):
 
 - **`--keep-going` (`-k`)** — build every package, skip a failed package's
   dependents, and print a built/failed/skipped summary (for a whole base set).
+- **`--system agnos`** — make the packages for AGNOS, from the recipes with a
+  `[source.agnos]`, into `/tmp/takumi-build/out-agnos`; the default is `linux`
+  ([ADR 0018](docs/adr/0018-the-system-a-package-is-for.md)).
 - **`--require-sandbox`** — fail a step that can't be network-isolated /
   filesystem-confined (fail-closed; default is best-effort + reported).
 - **`--signing-key <path>`** — ed25519 seed (64 lowercase hex) to **sign**

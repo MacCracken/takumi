@@ -1264,7 +1264,7 @@ fn _cli_refuses(dir, text, what, fault) {
     assert_eq(cmd_validate(pkg_vec(path, 0, 0, 0, 0, 0)), 1, "validate -> 1");
     assert_eq(cmd_list(dir), 1, "list -> 1");
     assert_eq(cmd_order(dir), 1, "order -> 1");
-    assert_eq(cmd_build(dir, 0, 0, 0, 0), 1, "build -> 1");
+    assert_eq(cmd_build(dir, 0, 0, 0, 0, TSYS_LINUX), 1, "build -> 1");
     var sys = tbs_new(dir, "", "");
     assert_eq(tbs_load_all_recipes(sys), 1, "the sound recipe is loaded");
     var zlib = tbs_get_recipe(sys, "zlib");
@@ -1396,6 +1396,173 @@ fn test_ark_index_sizes() {
         assert_eq(_ix_read(ver, 3, 0x7FFFFFFFFFFFFFFF, 7), 0, "a size whose sum overflows: refused");
         ver = ver + 1;
     }
+    return 0;
+}
+
+# --- the system a package is for (ADR 0018) -----------------------------
+
+fn _sys_text(name, arch, sources) {
+    var sb = str_builder_new();
+    str_builder_add_cstr(sb, "[package]\nname = \"");
+    str_builder_add_cstr(sb, name);
+    str_builder_add_cstr(sb, "\"\nversion = \"1.0\"\ndescription = \"d\"\nlicense = \"MIT\"\narch = \"");
+    str_builder_add_cstr(sb, arch);
+    str_builder_add_cstr(sb, "\"\n\n");
+    str_builder_add_cstr(sb, sources);
+    return str_cstr(str_builder_build(sb));
+}
+fn _sys_recipe(arch, sources) {
+    var t = _sys_text("p", arch, sources);
+    return recipe_parse_str(t, strlen(t));
+}
+# The first error of a recipe that has to be refused, or "" for one that is not.
+fn _sys_error(r) {
+    var v = validate_recipe(r);
+    if (vec_len(val_errors(v)) == 0) { return ""; }
+    return vec_get(val_errors(v), 0);
+}
+# Whether `path` holds a package for `system` ("" for one that does not say).
+fn _sys_package_is(path, system) {
+    var p = ark_read(path, 1048576);
+    if (p == 0) { return 0; }
+    var got = man_system(apk_manifest(p));
+    if (got == 0) { got = ""; }
+    return streq(got, system);
+}
+
+fn test_target_system() {
+    var on_linux = "[source]\nurl = \"https://example.com/p\"\nsha256 = \"1111111111111111111111111111111111111111111111111111111111111111\"\n";
+    var on_agnos = "[source.agnos]\nurl = \"https://example.com/p-agnos\"\nsha256 = \"2222222222222222222222222222222222222222222222222222222222222222\"\n";
+    var both = str_builder_new();
+    str_builder_add_cstr(both, on_linux);
+    str_builder_add_cstr(both, on_agnos);
+    var both_c = str_cstr(str_builder_build(both));
+
+    test_group("TargetSystem: names");
+    assert_eq(tsys_from_cstr("linux"), TSYS_LINUX, "linux");
+    assert_eq(tsys_from_cstr("agnos"), TSYS_AGNOS, "agnos");
+    assert_eq(tsys_from_cstr("any"), TSYS_ANY, "any");
+    assert_eq(tsys_from_cstr("AGNOS"), 0 - 1, "a name is written in small letters");
+    assert_eq(tsys_from_cstr(""), 0 - 1, "no name is no system");
+    assert(streq(tsys_to_cstr(TSYS_LINUX), "linux") && streq(tsys_to_cstr(TSYS_AGNOS), "agnos") &&
+      streq(tsys_to_cstr(TSYS_ANY), "any"), "and back");
+
+    test_group("recipe: [source] alone is for Linux");
+    var r = _sys_recipe("x86_64", on_linux);
+    assert_eq(recipe_system(r), TSYS_LINUX, "it is for Linux");
+    assert_eq(recipe_source_for(r, TSYS_AGNOS), 0, "it has no source for AGNOS");
+    assert_eq(recipe_choose(r, TSYS_AGNOS), 0 - 1, "so it cannot be built for it");
+    assert_eq(recipe_system(r), TSYS_LINUX, "and stays what it was");
+    assert(streq(src_url(recipe_source(r)), "https://example.com/p"), "with its source");
+
+    test_group("recipe: a source for each");
+    r = _sys_recipe("x86_64", both_c);
+    assert(streq(_sys_error(r), ""), "it is valid");
+    assert_eq(recipe_system(r), TSYS_LINUX, "Linux until another is chosen");
+    assert(streq(src_url(recipe_source(r)), "https://example.com/p"), "from [source]");
+    assert_eq(recipe_choose(r, TSYS_AGNOS), 0, "AGNOS can be chosen");
+    assert_eq(recipe_system(r), TSYS_AGNOS, "it is for AGNOS");
+    assert(streq(src_url(recipe_source(r)), "https://example.com/p-agnos"), "from [source.agnos]");
+    var m = create_ark_manifest(r, vec_new(), "x86_64", 0);
+    assert(streq(man_system(m), "agnos"), "the manifest says so");
+    assert(streq(man_source_url(m), "https://example.com/p-agnos"), "and names that source");
+    assert_eq(load8(man_source_hash(m)), 50, "and its hash");
+    assert_eq(recipe_choose(r, TSYS_LINUX), 0, "and back to Linux");
+    m = create_ark_manifest(r, vec_new(), "x86_64", 0);
+    assert(streq(man_system(m), "linux"), "the manifest says Linux");
+    assert(streq(man_source_url(m), "https://example.com/p"), "from [source]");
+
+    test_group("recipe: [source.agnos] alone is for AGNOS");
+    r = _sys_recipe("x86_64", on_agnos);
+    assert(r != 0, "it is a recipe");
+    assert(streq(_sys_error(r), ""), "a valid one");
+    assert_eq(recipe_system(r), TSYS_AGNOS, "for AGNOS");
+    assert(streq(src_url(recipe_source(r)), "https://example.com/p-agnos"), "with its source");
+    assert_eq(recipe_choose(r, TSYS_LINUX), 0 - 1, "it cannot be built for Linux");
+    assert_eq(recipe_system(r), TSYS_AGNOS, "and stays what it was");
+
+    test_group("recipe: arch any fits every system");
+    r = _sys_recipe("any", on_linux);
+    assert_eq(recipe_system(r), TSYS_ANY, "for any");
+    assert_eq(recipe_choose(r, TSYS_AGNOS), 0, "it is built for AGNOS");
+    assert_eq(recipe_system(r), TSYS_ANY, "and is for any still");
+    assert(streq(src_url(recipe_source(r)), "https://example.com/p"), "from its one source");
+    assert(streq(man_system(create_ark_manifest(r, vec_new(), "x86_64", 0)), "any"), "the manifest says any");
+    assert(streq(_sys_error(_sys_recipe("any", both_c)),
+        "arch is \"any\", so one package fits every system: it takes no [source.agnos]"), "a second source is refused");
+    assert(streq(_sys_error(_sys_recipe("any", on_agnos)),
+        "arch is \"any\", so one package fits every system: it takes no [source.agnos]"), "and so is that one alone");
+
+    test_group("recipe: a source for AGNOS with something missing");
+    var part = str_builder_new();
+    str_builder_add_cstr(part, on_linux);
+    str_builder_add_cstr(part, "[source.agnos]\nurl = \"https://example.com/p-agnos\"\n");
+    assert_eq(_sys_recipe("x86_64", str_cstr(str_builder_build(part))), 0, "without a hash there is no recipe");
+    part = str_builder_new();
+    str_builder_add_cstr(part, "[source]\nurl = \"https://example.com/p\"\n");
+    str_builder_add_cstr(part, on_agnos);
+    assert_eq(_sys_recipe("x86_64", str_cstr(str_builder_build(part))), 0, "nor when [source] is the one without");
+    part = str_builder_new();
+    str_builder_add_cstr(part, on_linux);
+    str_builder_add_cstr(part, "[source.agnos]\nurl = \"ftp://example.com/p\"\nsha256 = \"22\"\n");
+    r = _sys_recipe("x86_64", str_cstr(str_builder_build(part)));
+    assert_eq(vec_len(val_errors(validate_recipe(r))), 2, "the address and the hash are each checked");
+    assert(streq(_sys_error(r), "[source.agnos] source URL uses an unsupported scheme; only https:// and http:// are allowed"),
+      "and the message names the section");
+    part = str_builder_new();
+    str_builder_add_cstr(part, on_linux);
+    str_builder_add_cstr(part, "[source.agnso]\nurl = \"https://example.com/p\"\n");
+    r = _sys_recipe("x86_64", str_cstr(str_builder_build(part)));
+    assert(streq(_sys_error(r), "[source.agnso] names no system: [source] is for Linux, [source.agnos] for AGNOS"),
+      "a slip in the name is not passed over");
+
+    test_group("a package says its system, and an older one does not");
+    var dir = "/tmp/takumi-system-test";
+    var rm = vec_new();
+    vec_push(rm, "/bin/rm"); vec_push(rm, "-rf"); vec_push(rm, dir);
+    exec_vec(rm);
+    assert_eq(sys_mkdir(dir, 0x1FF), 0, "a folder");
+    m = create_ark_manifest(_sys_recipe("x86_64", on_agnos), vec_new(), "x86_64", 0);
+    assert_eq(ark_write(m, vec_new(), dir, "/tmp/takumi-system-test/a.ark", 0), 0, "written");
+    assert(_sys_package_is("/tmp/takumi-system-test/a.ark", "agnos") == 1, "agnos comes back");
+    man_set_system(m, 0);
+    assert_eq(ark_write(m, vec_new(), dir, "/tmp/takumi-system-test/b.ark", 0), 0, "written without");
+    assert(_sys_package_is("/tmp/takumi-system-test/b.ark", "") == 1, "nothing comes back");
+
+    test_group("build --system");
+    var both_dir = "/tmp/takumi-system-test/recipes";
+    assert_eq(sys_mkdir(both_dir, 0x1FF), 0, "a folder of recipes");
+    var t = _sys_text("two", "x86_64", "[source]\nlocal = true\n[source.agnos]\nlocal = true\n" +
+      "[build]\ninstall = \"mkdir -p $PKG/etc && printf %s $TAKUMI_SYSTEM > $PKG/etc/two\"\n");
+    assert(file_write_all("/tmp/takumi-system-test/recipes/two.cyml", t, strlen(t)) > 0, "one for both");
+    t = _sys_text("lin", "x86_64", "[source]\nlocal = true\n");
+    assert(file_write_all("/tmp/takumi-system-test/recipes/lin.cyml", t, strlen(t)) > 0, "one for Linux");
+    var wipe = vec_new();
+    vec_push(wipe, "/bin/rm"); vec_push(wipe, "-rf"); vec_push(wipe, "/tmp/takumi-build");
+    exec_vec(wipe);
+    var args = pkg_vec("build", both_dir, "-x", "--system", "agnos", 0);
+    assert_eq(cli_dispatch(args), 0, "for AGNOS");
+    assert(_sys_package_is("/tmp/takumi-build/out-agnos/two-1_0.ark", "agnos") == 1, "the one for both is made");
+    var said = alloc(16);
+    memset(said, 0, 16);
+    file_read_all("/tmp/takumi-build/two/pkg/etc/two", said, 15);
+    assert(streq(said, "agnos"), "its steps are told which it is");
+    assert_eq(file_exists("/tmp/takumi-build/out-agnos/lin-1_0.ark"), 0, "the one for Linux is left out");
+    assert_eq(file_exists("/tmp/takumi-build/out/two-1_0.ark"), 0, "nothing lands among the packages for Linux");
+    assert_eq(cli_dispatch(pkg_vec("build", both_dir, "-x", 0, 0, 0)), 0, "for Linux, which needs no word");
+    assert(_sys_package_is("/tmp/takumi-build/out/two-1_0.ark", "linux") == 1, "the one for both");
+    memset(said, 0, 16);
+    file_read_all("/tmp/takumi-build/two/pkg/etc/two", said, 15);
+    assert(streq(said, "linux"), "its steps are told Linux");
+    assert(_sys_package_is("/tmp/takumi-build/out/lin-1_0.ark", "linux") == 1, "and the one for Linux");
+    assert(_sys_package_is("/tmp/takumi-build/out-agnos/two-1_0.ark", "agnos") == 1, "the AGNOS one is as it was");
+    assert_eq(cli_dispatch(pkg_vec("build", both_dir, "-x", "--system", "plan9", 0)), 2, "another system -> 2");
+    assert_eq(cli_dispatch(pkg_vec("build", both_dir, "-x", "--system", "any", 0)), 2, "any is no system to build for -> 2");
+    assert_eq(cli_dispatch(pkg_vec("build", both_dir, "-x", "--system", 0, 0)), 2, "no name -> 2");
+    sys_unlink("/tmp/takumi-system-test/recipes/two.cyml");
+    assert_eq(cli_dispatch(pkg_vec("build", both_dir, "-x", "--system", "agnos", 0)), 1, "none with a source for it -> 1");
+    exec_vec(wipe);
+    exec_vec(rm);
     return 0;
 }
 
@@ -3833,7 +4000,7 @@ fn main() {
     assert_eq(cmd_list(cli_dir), 0, "list dir -> 0");
     assert_eq(cmd_list("/tmp/takumi-cli-does-not-exist"), 1, "list missing dir -> 1");
     assert_eq(cmd_order(cli_dir), 0, "order dir -> 0");
-    assert_eq(cmd_build(cli_dir, 0, 0, 0, 0), 2, "build dir (dry-run) -> 2");
+    assert_eq(cmd_build(cli_dir, 0, 0, 0, 0, TSYS_LINUX), 2, "build dir (dry-run) -> 2");
     # via dispatch too
     assert_eq(cli_dispatch(pkg_vec("order", cli_dir, 0, 0, 0, 0)), 0, "dispatch order -> 0");
     assert_eq(cli_dispatch(pkg_vec("build", cli_dir, 0, 0, 0, 0)), 2, "dispatch build -> 2");
@@ -3878,10 +4045,10 @@ fn main() {
     var rmlb = vec_new();
     vec_push(rmlb, "/bin/rm"); vec_push(rmlb, "-rf"); vec_push(rmlb, "/tmp/takumi-build");
     exec_vec(rmlb);
-    assert_eq(cmd_build(loc_dir, 1, 0, 0, 0), 0, "build --execute (local) -> 0");
+    assert_eq(cmd_build(loc_dir, 1, 0, 0, 0, TSYS_LINUX), 0, "build --execute (local) -> 0");
     exec_vec(rmlb);
     # --keep-going over the same local dir: still succeeds (nothing fails), exit 0.
-    assert_eq(cmd_build(loc_dir, 1, 1, 0, 0), 0, "build --execute --keep-going (local) -> 0");
+    assert_eq(cmd_build(loc_dir, 1, 1, 0, 0, TSYS_LINUX), 0, "build --execute --keep-going (local) -> 0");
     exec_vec(rmlb);
     # via dispatch with the -k flag.
     assert_eq(cli_dispatch(pkg_vec("build", loc_dir, "--execute", "--keep-going", 0, 0)), 0, "dispatch build -x -k -> 0");
@@ -3901,10 +4068,10 @@ fn main() {
     assert(_cli_load_signing_seed(goodk) != 0, "valid hex64 key -> 32-byte seed");
     # a bad --signing-key fails the build (never silently unsigned).
     exec_vec(rmlb);
-    assert_eq(cmd_build(loc_dir, 1, 0, 0, "/tmp/takumi-nonexistent-key"), 1, "build with invalid signing key -> 1");
+    assert_eq(cmd_build(loc_dir, 1, 0, 0, "/tmp/takumi-nonexistent-key", TSYS_LINUX), 1, "build with invalid signing key -> 1");
     # a valid key produces a signed package.
     exec_vec(rmlb);
-    assert_eq(cmd_build(loc_dir, 1, 0, 0, goodk), 0, "build --execute with signing key -> 0");
+    assert_eq(cmd_build(loc_dir, 1, 0, 0, goodk, TSYS_LINUX), 0, "build --execute with signing key -> 0");
     # Output lands at <name>-<sanitize(version)>.ark (metapkg 1.0.0 -> metapkg-1_0_0.ark),
     # matching ark's cache contract; reading it back also proves the filename.
     var sapk2 = ark_read("/tmp/takumi-build/out/metapkg-1_0_0.ark", 1048576);
@@ -3912,7 +4079,7 @@ fn main() {
     assert(apk_signature(sapk2) != 0, "package is SIGNED (has a signature)");
     # without a key, the package is unsigned.
     exec_vec(rmlb);
-    assert_eq(cmd_build(loc_dir, 1, 0, 0, 0), 0, "build --execute no key -> 0");
+    assert_eq(cmd_build(loc_dir, 1, 0, 0, 0, TSYS_LINUX), 0, "build --execute no key -> 0");
     var uapk2 = ark_read("/tmp/takumi-build/out/metapkg-1_0_0.ark", 1048576);
     assert_eq(apk_signature(uapk2), 0, "package without a key is unsigned");
     exec_vec(rmlb);
@@ -3928,6 +4095,7 @@ fn main() {
     test_recipe_text();
     test_recipe_faults();
     test_manifest_text();
+    test_target_system();
     test_ark_index_sizes();
     test_ark_manifest_faults();
 

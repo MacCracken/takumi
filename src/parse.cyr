@@ -162,7 +162,7 @@ fn _get_hardening(pairs, key) {
 
 # ---------------------------------------------------------------------------
 # Per-section parsers.
-# Required sections: [package], [source]. Missing -> 0.
+# Required sections: [package], and [source] or [source.agnos]. Missing -> 0.
 # Optional sections: [depends], [build], [security]. Missing -> defaults.
 # ---------------------------------------------------------------------------
 
@@ -183,8 +183,9 @@ fn _parse_package(sections) {
     return pkg_new(name, version, description, license, groups, release, arch);
 }
 
-fn _parse_source(sections) {
-    var pairs = _find_section(sections, "source");
+# The source in the section `name`: "source", or "source.agnos" (ADR 0018).
+fn _parse_source(sections, name) {
+    var pairs = _find_section(sections, name);
     if (pairs == 0) { return 0; }
     var patches = _get_array_cstrs(pairs, "patches");
 
@@ -267,6 +268,25 @@ fn _check_array(faults, sections, section, key) {
     return 0;
 }
 
+# A source for a system there is none of, which would be passed over without a word.
+fn _check_systems(faults, sections) {
+    var i = 0;
+    while (i < vec_len(sections)) {
+        var name = toml_section_name(vec_get(sections, i));
+        if (str_starts_with(name, str_from("source.")) == 1) {
+            if (str_eq_cstr(name, "source.agnos") == 0) {
+                var sb = str_builder_new();
+                str_builder_add_cstr(sb, "[");
+                str_builder_add(sb, name);
+                str_builder_add_cstr(sb, "] names no system: [source] is for Linux, [source.agnos] for AGNOS");
+                vec_push(faults, str_cstr(str_builder_build(sb)));
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
 # Adds a message to `faults` for each list with a mistake, and for the first key in
 # each section whose text holds a NUL. A sound header has none.
 fn _add_recipe_faults(faults, sections) {
@@ -279,6 +299,8 @@ fn _add_recipe_faults(faults, sections) {
     }
     _check_array(faults, sections, "package", "groups");
     _check_array(faults, sections, "source", "patches");
+    _check_array(faults, sections, "source.agnos", "patches");
+    _check_systems(faults, sections);
     _check_array(faults, sections, "depends", "runtime");
     _check_array(faults, sections, "depends", "build");
     _check_array(faults, sections, "security", "hardening");
@@ -310,14 +332,19 @@ fn recipe_parse_str_faults(data, len, faults) {
 
     var pkg = _parse_package(sections);
     if (pkg == 0) { return 0; }
-    var src = _parse_source(sections);
-    if (src == 0) { return 0; }
+    # Either source may be missing, and one that is there has to be whole.
+    var src = _parse_source(sections, "source");
+    if (src == 0 && _find_section(sections, "source") != 0) { return 0; }
+    var asrc = _parse_source(sections, "source.agnos");
+    if (asrc == 0 && _find_section(sections, "source.agnos") != 0) { return 0; }
+    if (src == 0 && asrc == 0) { return 0; }
     var dep = _parse_depends(sections);
     var bld = _parse_build(sections);
     var sec = _parse_security(sections);
     if (sec == 0) { return 0; }
 
     var r = recipe_new(pkg, src, dep, bld, sec);
+    if (asrc != 0) { recipe_set_source_agnos(r, asrc); }
     recipe_set_faults(r, faults);
     return r;
 }
